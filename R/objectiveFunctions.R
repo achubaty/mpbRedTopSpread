@@ -83,7 +83,6 @@ objFunInner <- function(
   t0LayerNam <- grep(t0, layerNames, value = TRUE)
   tminus1LayerNam <- grep(tminus1, names(windDirStack), value = TRUE)
 
-
   massAttacksDTThisYr <- massAttacksDT[layerName %in% t0LayerNam]
   # rasterTemplate <- rast(massAttacksStack[[t0]])
   massAttackRasStart <- rasterTemplate
@@ -96,7 +95,7 @@ objFunInner <- function(
   # tEnd
   madtTend <- massAttacksDT[layerName %in% tEnd]# $ATKTREES
   if (missing(toCells)) {
-    toCells <- whPixelsNextYear
+    toCells <- madtTend$pixel
   }
   ATKTREESNextYear <- madtTend$ATKTREES
   # atksRasNextYr <- massAttacksStack[[tEnd]]
@@ -127,7 +126,6 @@ objFunInner <- function(
     massAttacksDTYearsToPres <- rbindlist(massAttacksDTYearsToPres, idcol = "layerName")
   }
 
-  browser()
   expectedNum <- out$val # * 1125 * prod(res(massAttackRasStart))/1e4
 
   # Rescale -- we are interested in the distribution, not the absolute values -- maybe?: TODO
