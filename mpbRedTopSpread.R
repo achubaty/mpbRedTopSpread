@@ -18,18 +18,18 @@ defineModule(sim, list(
   timeunit = "year",
   citation = list(),
   reqdPkgs = list("achubaty/amc@development",
-                  "BioSIM", ##  ## not on CRAN/GitHub; see install info at top of this file
+                  "CWFC-CCFB/J4R", BioSIM = "RNCan/BioSimClient_R", ## named: the repo name differs from the package name (BioSIM)
                   "CircStats", "data.table", "DEoptim", "EnvStats",
                   "gamlss", "ggplot2", "gt",
                   "KevanRastello/MPBforecasting@main",
                   "PredictiveEcology/clusters@main (>=0.0.16)",
-                  "PredictiveEcology/SpaDES.core@box (>= 2.1.8.9010)",
+                  "PredictiveEcology/SpaDES.core@development (>= 2.1.8.9010)",
                   "PredictiveEcology/LandR@development (>= 1.0.7.9007)",
                   "parallelly",
                   "PredictiveEcology/pemisc@development (>= 0.0.3.9001)",
                   "PredictiveEcology/mpbutils (>= 0.1.3.9000)", "optimParallel", "purrr",
                   "quickPlot", "raster", "RColorBrewer",
-                  "PredictiveEcology/reproducible@AI (>= 2.1.2.9069)",
+                  "PredictiveEcology/reproducible@development (>= 2.1.2.9069)",
                   "PredictiveEcology/SpaDES.tools@development (>= 0.3.7.9021)",
                   "terra", "tmap"),
   parameters = rbind(
