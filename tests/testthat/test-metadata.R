@@ -57,3 +57,64 @@ test_that("parameters are the expected names", {
       "quotedSpread", "stemsPerHaAvg", "thresholdPineProportion", "type")
   )
 })
+
+test_that("parameters have the expected classes and defaults", {
+  md <- SpaDES.core::moduleMetadata(module = moduleName, path = modulePath)
+  p <- md$parameters
+  classes <- stats::setNames(vapply(p$paramClass, paste, "", collapse = "/"), p$paramName)
+  expect_identical(
+    classes[order(names(classes))],
+    c(`.plotInitialTime` = "numeric",
+      `.plotInterval` = "numeric",
+      `.plots` = "character",
+      `.runName` = "character",
+      `.saveInitialTime` = "numeric",
+      `.saveInterval` = "numeric",
+      `.useCache` = "logical",
+      `cachePredict` = "logical",
+      `colNameForPrediction` = "character",
+      `coresForPrediction` = "integer",
+      `coresListForFitting` = "list",
+      `dataset` = "character",
+      `dispersalKernel` = "character",
+      `growthInterval` = "numeric",
+      `maxDistance` = "numeric",
+      `minAgeForMPB` = "numeric",
+      `p_advectionMag` = "numeric",
+      `p_meanDist` = "numeric",
+      `p_nu` = "numeric",
+      `p_sdDist` = "numeric",
+      `pineSpToUse` = "character",
+      `quotedSpread` = "language",
+      `stemsPerHaAvg` = "integer",
+      `thresholdPineProportion` = "numeric",
+      `type` = "character")
+  )
+
+  default <- function(name) p$default[[match(name, p$paramName)]]
+  expect_identical(as.vector(default(".plotInitialTime")), 0)
+  expect_identical(default(".plotInterval"), 1)
+  expect_identical(default(".plots"), "screen")
+  expect_null(default(".runName"))
+  expect_true(is.na(default(".saveInitialTime")))
+  expect_true(is.na(default(".saveInterval")))
+  expect_identical(default(".useCache"), FALSE)
+  expect_identical(default("cachePredict"), TRUE)
+  expect_identical(default("colNameForPrediction"), "ATKTREES")
+  expect_identical(default("coresForPrediction"), 10L)
+  expect_identical(default("dataset"), "Boone2011")
+  expect_identical(default("dispersalKernel"), "Weibull3")
+  expect_identical(default("growthInterval"), 1)
+  expect_identical(default("maxDistance"), 540000)
+  expect_identical(default("minAgeForMPB"), 40)
+  expect_identical(default("p_advectionMag"), 5000)
+  expect_identical(default("p_meanDist"), 10000)
+  expect_identical(default("p_nu"), 1)
+  expect_identical(default("p_sdDist"), 1.2)
+  expect_identical(default("pineSpToUse"), c("Pinu_con", "Pinu_ban"))
+  expect_null(default("quotedSpread"))
+  expect_identical(default("stemsPerHaAvg"), 1125L)
+  expect_identical(default("thresholdPineProportion"), 0)
+  expect_identical(default("type"), "DEoptim")
+  ## not pinned (not a short atomic value): coresListForFitting
+})
