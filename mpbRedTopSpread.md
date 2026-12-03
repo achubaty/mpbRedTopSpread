@@ -79,7 +79,7 @@ The POM-fit parameterization is then used for projecting MPB spread into the fut
 # Usage
 
 
-```r
+``` r
 library(SpaDES.core)
 
 setPaths(modulePath = file.path(".."))
@@ -109,31 +109,33 @@ mySimOut <- spades(mySim)
 Provide a summary of user-visible parameters.
 
 
-```
-## defineParameter: '.plotInitialTime' is not of specified type 'numeric'.
-```
-
-
-
-|paramName        |paramClass |default    |min          |max         |paramDesc                                                                                                                                                         |
-|:----------------|:----------|:----------|:------------|:-----------|:-----------------------------------------------------------------------------------------------------------------------------------------------------------------|
-|cachePredict     |logical    |TRUE       |NA           |NA          |The function predictQuotedSpread can be Cached or not; default is TRUE                                                                                            |
-|dataset          |character  |Boone2011  |NA           |NA          |Which dataset to use for stand dynamic model fitting. One of 'Boone2011' (default), 'Berryman1979_fit', or 'Berryman1979_forced'. Others to be implemented later. |
-|growthInterval   |numeric    |1          |NA           |NA          |This describes the interval time between growth events                                                                                                            |
-|dispersalKernel  |character  |Weibull3   |Generali.... |Exponential |This can also be a character string: one of Weibull3, GeneralizedGamma, twodt, or Exponential to use one of these different dispersal kernels.                    |
-|maxDistance      |numeric    |140000     |NA           |NA          |The maximum distance to allow for pair-wise from-to dispersal pairs                                                                                               |
-|quotedSpread     |language   |           |NA           |NA          |A spread function that is contained within a quote(). If left at NULL or NA, it will use the module version.                                                      |
-|p_advectionMag   |numeric    |5000       |NA           |NA          |The magnitude of the wind effect on spread. This number is multiplied by the wind speed (which averages 9.6 km/h in the historical dataset)                       |
-|p_meanDist       |numeric    |10000      |NA           |NA          |Expected dispersal distance (m); ~63% go less than this distance                                                                                                  |
-|p_nu             |numeric    |1          |NA           |NA          |Third parameter in the generalized gamma                                                                                                                          |
-|p_sdDist         |numeric    |1.2        |NA           |NA          |The dispersion term for the Weibull dispersal kernel: contributes to shape and scale parameters;sqrt(variance(of the Weibull distribution))                       |
-|type             |character  |DEoptim    |NA           |NA          |One of several modes of running this module: DEoptim, optim, runOnce, validate, predict or nofit                                                                  |
-|.plots           |character  |screen     |NA           |NA          |Zero or more of c('screen', 'png', 'pdf', 'raw'. See ?Plots                                                                                                       |
-|.plotInitialTime |numeric    |start(sim) |NA           |NA          |This describes the simulation time at which the first plot event should occur                                                                                     |
-|.plotInterval    |numeric    |1          |NA           |NA          |This describes the interval between plot events                                                                                                                   |
-|.saveInitialTime |numeric    |NA         |NA           |NA          |This describes the simulation time at which the first save event should occur                                                                                     |
-|.saveInterval    |numeric    |NA         |NA           |NA          |This describes the interval between save events                                                                                                                   |
-|.useCache        |logical    |FALSE      |NA           |NA          |Should this entire module be run with caching activated?                                                                                                          |
+|paramName               |paramClass |default      |min |max |paramDesc                                                                                                                                                                                                                                                                                                              |cacheKey |
+|:-----------------------|:----------|:------------|:---|:---|:----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|:--------|
+|cachePredict            |logical    |TRUE         |NA  |NA  |The function predictQuotedSpread can be Cached or not; default is TRUE                                                                                                                                                                                                                                                 |TRUE     |
+|colNameForPrediction    |character  |ATKTREES     |NA  |NA  |The column name in massAttacksDT that contains the values to predict from                                                                                                                                                                                                                                              |TRUE     |
+|coresForPrediction      |integer    |10           |NA  |NA  |The number of cores to use for `predictQuotedSpread`. These will be fork cluster cores.                                                                                                                                                                                                                                |TRUE     |
+|dataset                 |character  |Boone2011    |NA  |NA  |Which dataset to use for stand dynamic model fitting. One of 'Boone2011' (default), 'Berryman1979_fit', or 'Berryman1979_forced'. Others to be implemented later.                                                                                                                                                      |TRUE     |
+|growthInterval          |numeric    |1            |NA  |NA  |This describes the interval time between growth events                                                                                                                                                                                                                                                                 |TRUE     |
+|dispersalKernel         |character  |Weibull3     |NA  |NA  |One of 'Weibull3', 'GeneralizedGamma', 'twodt', or 'Exponential'.                                                                                                                                                                                                                                                      |TRUE     |
+|thresholdPineProportion |numeric    |0            |0   |1   |The threshold of proportion cover of pine in the pine layer that is available to be attacked during predict mode.                                                                                                                                                                                                      |TRUE     |
+|minAgeForMPB            |numeric    |40           |NA  |NA  |The minimum age of tree that a MPB will attack a tree during epidemic phase.                                                                                                                                                                                                                                           |TRUE     |
+|maxDistance             |numeric    |540000       |NA  |NA  |The maximum distance to allow for pair-wise from-to dispersal pairs.                                                                                                                                                                                                                                                   |TRUE     |
+|quotedSpread            |language   |             |NA  |NA  |A spread function that is contained within a `quote()`. If left at NULL or NA, it will use the module version.                                                                                                                                                                                                         |TRUE     |
+|p_advectionMag          |numeric    |5000         |NA  |NA  |The magnitude of the wind effect on spread. This number is multiplied by the wind speed (which averages 9.6 km/h in the historical dataset)                                                                                                                                                                            |TRUE     |
+|p_meanDist              |numeric    |10000        |NA  |NA  |Expected dispersal distance (m); ~63% go less than this distance.                                                                                                                                                                                                                                                      |TRUE     |
+|p_nu                    |numeric    |1            |NA  |NA  |Third parameter in the generalized gamma                                                                                                                                                                                                                                                                               |TRUE     |
+|p_sdDist                |numeric    |1.2          |NA  |NA  |The dispersion term for the Weibull dispersal kernel: contributes to shape and scale parameters; sqrt(variance(of the Weibull distribution))                                                                                                                                                                           |TRUE     |
+|pineSpToUse             |character  |Pinu_con.... |NA  |NA  |The 1 or 2 or 3 pine species to use as possible host for MPB. There are currently no differentiation by species                                                                                                                                                                                                        |TRUE     |
+|stemsPerHaAvg           |integer    |1125         |NA  |NA  |The average number of pine stems per ha in the study area. Taken from Whitehead & Russo (2005), Cooke & Carroll (2017).                                                                                                                                                                                                |TRUE     |
+|type                    |character  |DEoptim      |NA  |NA  |One of several modes of running this module: 'DEoptim', 'optim', 'runOnce', 'validate', 'predict' or 'nofit'.                                                                                                                                                                                                          |TRUE     |
+|.plots                  |character  |screen       |NA  |NA  |Zero or more of 'screen', 'png', 'pdf', 'raw'. See `?Plots`.                                                                                                                                                                                                                                                           |TRUE     |
+|.plotInitialTime        |numeric    |0            |NA  |NA  |This describes the simulation time at which the first plot event should occur.                                                                                                                                                                                                                                         |TRUE     |
+|.plotInterval           |numeric    |1            |NA  |NA  |This describes the interval between plot events.                                                                                                                                                                                                                                                                       |TRUE     |
+|.runName                |character  |             |NA  |NA  |An optional name for a specific run.                                                                                                                                                                                                                                                                                   |TRUE     |
+|coresListForFitting     |list       |c("local.... |NA  |NA  |A list of cores for fitting such as `list(rep('localhost', 30), rep('n181', 30)`Each element in the list should be 10x the number of parameters being estimated so, 30 for the kernels with 3 parameters. If the list is length >1, then it will run fittings in parallel, with mc.cores = length(coresListForFitting) |TRUE     |
+|.saveInitialTime        |numeric    |NA           |NA  |NA  |This describes the simulation time at which the first save event should occur                                                                                                                                                                                                                                          |TRUE     |
+|.saveInterval           |numeric    |NA           |NA  |NA  |This describes the interval between save events                                                                                                                                                                                                                                                                        |TRUE     |
+|.useCache               |logical    |FALSE        |NA  |NA  |Should this entire module be run with caching activated?                                                                                                                                                                                                                                                               |TRUE     |
 
 # Events
 
@@ -155,42 +157,36 @@ How to obtain input data, and a description of the data required by the module.
 If `sourceURL` is specified, `downloadData("mpbRedTopSpread", "..")` may be sufficient.
 
 
-```
-## defineParameter: '.plotInitialTime' is not of specified type 'numeric'.
-```
-
-
-
-|objectName             |objectClass              |desc                                                                                                |sourceURL                                                                                                                                                                                   |
-|:----------------------|:------------------------|:---------------------------------------------------------------------------------------------------|:-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-|absk                   |SpatialPolygonsDataFrame |Alberta and Saskatchewan political outlines                                                         |NA                                                                                                                                                                                          |
-|climateSuitabilityMaps |RasterStack              |A time series of climatic suitablity RasterLayers, each with previx 'X' and the year, e.g., 'X2010' |NA                                                                                                                                                                                          |
-|massAttacksStack       |RasterStack              |Historical MPB attack maps (number of red attacked trees).                                          |NA                                                                                                                                                                                          |
-|pineMap                |RasterLayer              |Percent cover maps by species (lodgepole and jack pine).                                            |NA                                                                                                                                                                                          |
-|rasterToMatch          |RasterLayer              |if not supplied, will default to standAgeMap                                                        |NA                                                                                                                                                                                          |
-|standAgeMap            |RasterLayer              |stand age map in study area, default is Canada national stand age map                               |http://ftp.maps.canada.ca/pub/nrcan_rncan/Forests_Foret/canada-forests-attributes_attributs-forests-canada/2001-attributes_attributs-2001/NFI_MODIS250m_2001_kNN_Structure_Stand_Age_v1.tif |
-|windDirStack           |RasterStack              |RasterStack of wind maps for every location in the study area                                       |NA                                                                                                                                                                                          |
+|objectName             |objectClass              |desc                                                                                                                              |sourceURL |
+|:----------------------|:------------------------|:---------------------------------------------------------------------------------------------------------------------------------|:---------|
+|absk                   |SpatialPolygonsDataFrame |Alberta and Saskatchewan provincial boundaries.                                                                                   |NA        |
+|columnsForPixelGroups  |character                |The names of the columns in cohortData that define unique pixelGroups. Default is c('ecoregionGroup', 'speciesCode', 'age', 'B'). |NA        |
+|climateSuitabilityMaps |SpatRaster               |A time series of climatic suitablity RasterLayers, each with prefix 'X' and the year, e.g., 'X2010'                               |NA        |
+|massAttacksStack       |SpatRaster               |Historical MPB attack maps (number of red attacked trees).                                                                        |NA        |
+|pineMap                |RasterLayer              |Percent cover maps by species (lodgepole and jack pine).                                                                          |NA        |
+|rasterToMatch          |RasterLayer              |template raster for GIS operations.                                                                                               |NA        |
+|windDirStack           |SpatRaster               |SpatRaster of wind maps for every location in the study area                                                                      |NA        |
 
 ## Output data
 
 Description of the module outputs.
 
 
-```
-## defineParameter: '.plotInitialTime' is not of specified type 'numeric'.
-```
-
-
-
-|objectName                        |objectClass |desc                                                                                                              |
-|:---------------------------------|:-----------|:-----------------------------------------------------------------------------------------------------------------|
-|massAttacksDT                     |data.table  |Current MPB attack map (number of red attacked trees).                                                            |
-|massAttacksStack                  |RasterStack |This will be the same data as the inputted object, but will have a different resolution.                          |
-|fit_mpbSpreadOptimizer            |list        |The output object from DEoptim                                                                                    |
-|propPineRas                       |RasterLayer |Proportion (not percent) cover map of all pine. This will be the pixel-based sum if there are more than one layer |
-|predictedDT                       |data.table  |Similar to massAttacksDT, but with predicted (from the models here) values of ATKTREES                            |
-|thresholdAttackTreesMinDetectable |numeric     |The number of predicted attacks (post dispersal) per pixel below which it can be considered 'no attack'           |
-|ROCList                           |list        |                                                                                                                  |
+|objectName                        |objectClass |desc                                                                                                                                                                                                                                                                        |
+|:---------------------------------|:-----------|:---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+|climateSuitabilityMaps            |RasterStack |A time series of climatic suitablity RasterLayers, each with previx 'X' and the year, e.g., 'X2010'                                                                                                                                                                         |
+|cohortPixelDataMPBLost            |data.table  |A `cohortPixelData`-like object, but with extra columns: numStems (the estimated number of stems of Pine), BafterMPBKills (the new value for the B for the cohort after MPB attacks are removed), Bloss (the estimated B lost in that cohort after MPB attacks are removed) |
+|massAttacksDT                     |data.table  |Current MPB attack map (number of red attacked trees).                                                                                                                                                                                                                      |
+|massAttacksStack                  |SpatRaster  |This will be the same data as the inputted object, but will have a different resolution.                                                                                                                                                                                    |
+|windDirStack                      |RasterStack |RasterStack of dominant wind direction maps for every location and year in the study area                                                                                                                                                                                   |
+|windSpeedStack                    |RasterStack |RasterStack of wind speed maps (km/h) for every location and year in the study area                                                                                                                                                                                         |
+|fit_mpbSpreadOptimizer            |list        |The output object from DEoptim                                                                                                                                                                                                                                              |
+|propPineRas                       |RasterLayer |Proportion (not percent) cover map of all pine. This will be the pixel-based sum if there are more than one layer                                                                                                                                                           |
+|predictedDT                       |data.table  |Similar to massAttacksDT, but with predicted (from the models here) values of ATKTREES                                                                                                                                                                                      |
+|thresholdAttackTreesMinDetectable |numeric     |The number of predicted attacks (post dispersal) per pixel below which it can be considered 'no attack'                                                                                                                                                                     |
+|validationExperiment              |data.table  |The collection of forecasting validation to run                                                                                                                                                                                                                             |
+|yearsAndLayerNames                |data.table  |Two columns: years, nams, which indicate which years are in the data and their names in the sim$massAttacksStack                                                                                                                                                            |
+|ROCList                           |list        |                                                                                                                                                                                                                                                                            |
 
 # Links to other modules
 
