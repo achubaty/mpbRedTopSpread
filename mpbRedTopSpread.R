@@ -18,7 +18,7 @@ defineModule(sim, list(
   timeunit = "year",
   citation = list(),
   reqdPkgs = list("achubaty/amc@development",
-                  "BioSIM", ##  ## not on CRAN/GitHub; see install info at top of this file
+                  "CWFC-CCFB/J4R", BioSIM = "RNCan/BioSimClient_R", ## named: the repo name differs from the package name (BioSIM)
                   "CircStats", "data.table", "DEoptim", "EnvStats",
                   "gamlss", "ggplot2", "gt",
                   "KevanRastello/MPBforecasting@main",
