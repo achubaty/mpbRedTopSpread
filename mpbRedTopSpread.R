@@ -818,7 +818,9 @@ Validate <- function(sim) {
   veShort <- ve[, .SD[1], by = file]
 
   #if () {
-  ageMap <- LandR::prepInputsStandAgeMap(dataSource = "SCANFI", dataYear = 2020, to = sim$studyArea) |> Cache()
+  ## cropTo/maskTo/projectTo, not `to` (which they abbreviate): LandR passes its rasterToMatch as `to`
+  ageMap <- LandR::prepInputsStandAgeMap(dataSource = "SCANFI", dataYear = 2020, cropTo = sim$studyArea,
+                                         maskTo = sim$studyArea, projectTo = sim$studyArea) |> Cache()
   ppr <- project(sim$propPineRas, ageMap)
   ppr[ageMap < 80] <- 0
   pprCoarse <- project(ppr, sim$propPineRas, method = "bilinear")
