@@ -347,7 +347,7 @@ dispersalFit <- function(sim) {
                           sim$massAttacksStack))
 
   stHere <- Sys.time()
-  set(allYears, NULL, "dirname", file.path(basename(outputPath(sim)), currentModule(sim), DEobjsDir))
+  set(allYears, NULL, "dirname", file.path(outputPath(sim), currentModule(sim), DEobjsDir))
   allYearsList <- split(allYears, by = "coresId")
   dirPre <- dir(unique(allYears[["dirname"]]))
   dirPreFull <- dir(unique(allYears[["dirname"]]), full.names = TRUE)
@@ -434,7 +434,7 @@ dispersalFit <- function(sim) {
                               print(paste0("Done ", doing))
                               df
                             })
-      DEoutputFilenameAll <- file.path(basename(outputPath(sim)), currentModule(sim), DEobjsDir,
+      DEoutputFilenameAll <- file.path(outputPath(sim), currentModule(sim), DEobjsDir,
                                        paste0(paste("DE", Par$.runName, sample(10000, 1), round(Sys.time(), 0), sep = "_"), ".rds"))
       if (grepl("DE_SmallSA_wKRdata_X2010_X2012", DEoutputFilenameAll))
         browser()
@@ -2047,7 +2047,7 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
     dt[[t1Nam]] <- pred
 
     if (isTRUE(attr(out, ".Cache")$newCache) || is.null(attr(out, ".Cache"))) {
-      predOutFilename <- file.path(basename(outputPath), currentModule, 'preds',
+      predOutFilename <- file.path(outputPath, currentModule, 'preds',
                                    paste0(paste("pred", .runName, startLabel,
                                                 endLabel, tail(predictYears, 1), t1Nam,
                                                 round(Sys.time(), 0), sep = "_"), ".rds"))
