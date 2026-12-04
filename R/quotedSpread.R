@@ -165,8 +165,8 @@ argsSetup <- function(to, from, toCells, fromCell, distanceFunction,
   list(
     to = to,
     from = from,
-    toCells = toCells,
-    fromCell = fromCell,
+    ## no toCells/fromCell: distanceFromEachPoint() gives distFn those itself, per source cell;
+    ## passing them here too made distFn get fromCell twice
     angles = TRUE,
     cumulativeFn = "+",
     distFn = distanceFunction,
