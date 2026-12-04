@@ -1349,14 +1349,11 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
   #   Generally, only pass "very small" objects in the DEoptim call. Large ones do this way (i.e.,
   #   export them first.
   objFunInner <- objFunInner
-  ## module functions the quoted spread (R/quotedSpread.R) calls; workers see only what is exported
-  xyFromCellAsInteger <- xyFromCellAsInteger
-  argsSetup <- argsSetup
   objsToExport <- setdiff(formalArgs("objFun"),
                           # The following are small and passed at the time of the DEoptim call
                           c("p", "quotedSpread", "distanceFunction"))
   # need both the objsToExport vector, and the object called "objsToExport"
-  objsToExport <- c(objsToExport, "reqdPkgs", "objsToExport", "libPaths", "xyFromCellAsInteger", "argsSetup")
+  objsToExport <- c(objsToExport, "reqdPkgs", "objsToExport", "libPaths")
 
   if (any(type %in% c("DEoptim", "fit", "predict"))) {
 
