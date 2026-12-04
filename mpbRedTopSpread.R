@@ -902,6 +902,7 @@ Validate <- function(sim) {
     c("NYearsTraining",	sty,	ety,	"PredictedYear",	"ForecastHorizon",	"CellID",	"TargetInfest")
   colnames(res2) %in% namesForKevan
   ##TODO "attacked" column may need to be changed to numAttackedTrees
+  attackedTreesName <- Par$colNameForPrediction
   set(res2, NULL, "CCM", res2[[attackedTreesName]])
   keepCols <- c(sty, ety, "PredictedYear", pixelName, "CCM")
   forK <- res2[, ..keepCols]
@@ -1932,6 +1933,7 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
                          outputPath, currentModule, objFunInner) {
   DEout <- readRDS(file)
   maDTOrig <- copy(massAttacksDT)
+  attackedTreesName <- colNameForPrediction
   messageColoured("Predicting with ", file, colour = "col_br_blue")
 
   DEout <- unlist(DEout, recursive = FALSE)
@@ -1960,7 +1962,7 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
   for (row in seq(NROW(yrsToRm)))  {
     colsToKeep <- c("pixel", colNameForPrediction) # in massAttacksDT, it is singular -- pixel
     predNoZeros <- maDTOrig[layerName %in% yrsToRm$yrToRmPineCh, ..colsToKeep] # |> setNames(c(pixelName, attackedTreesName))
-    a <- pinePropDecrease(stemsPerHaAvg, propPineRas, predNoZeros)
+    a <- pinePropDecrease(stemsPerHaAvg, propPineRas, predNoZeros, attackedTreesName)
     # TODO remove the pines from both the propPineRas and maDTOrig
     propPineRas[predNoZeros[[pixelName]]] <- predNoZeros[[pinePropNewName]]
   }
@@ -2043,7 +2045,7 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
     numBeetlesLostToDispersal <- sum(predNoZeros[[attackedTreesName]])
 
     # Remove pine trees i.e., they are dead
-    predNoZeros <- pinePropDecrease(stemsPerHaAvg, propPineRas, predNoZeros)
+    predNoZeros <- pinePropDecrease(stemsPerHaAvg, propPineRas, predNoZeros, attackedTreesName)
     propPineRas[predNoZeros[[pixelName]]] <- predNoZeros[[pinePropNewName]]
 
     dt[[t1Nam]] <- pred
@@ -2105,7 +2107,7 @@ setupParFun <- function(coresList) {
 }
 
 
-pinePropDecrease <- function(stemsPerHaAvg, propPineRas, predNoZeros) {
+pinePropDecrease <- function(stemsPerHaAvg, propPineRas, predNoZeros, attackedTreesName) {
   nptn <- "numPineTreesNew"
   npt <- "numPineTrees"
   MAXTREES <- stemsPerHaAvg * prod(res(propPineRas)) / 100^2 ## TODO: round this?
@@ -2117,7 +2119,8 @@ pinePropDecrease <- function(stemsPerHaAvg, propPineRas, predNoZeros) {
   predNoZeros
 }
 
-attackedTreesName <- P(sim)$colNameForPrediction # "numAttackedTrees" # this is the same meaning as the columns with colNameForPrediction
+## attackedTreesName is P(sim)$colNameForPrediction, set in the functions that use it: at the top level of
+## the module no module is current, so P(sim) here gave NULL
 pixelName <- "pixel"
 # attackedTreesName <- "numAttackedTrees" # this is the same meaning as the columns with colNameForPrediction
 # pixelName <- "pixels"
