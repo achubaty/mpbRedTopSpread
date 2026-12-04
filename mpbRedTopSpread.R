@@ -1365,7 +1365,7 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
       numCoresNeeded <- length(cores) # This is one per true core on 4 machines, 56, 56, 28, 28 cores each
 
       # c("rgdal", "rgeos", "sf", "sp", "raster", "terra", "lwgeom")
-      reqdPkgs <- unique(c("PredictiveEcology/SpaDES.tools@development (HEAD)", # "raster",
+      reqdPkgs <- unique(c("SpaDES.tools", # names only: the workers library() each; reqdPkgs installs it. "raster",
                            "CircStats",
                            "data.table",
                            "purrr", "mpbutils", "gamlss",
