@@ -800,7 +800,6 @@ Validate <- function(sim) {
   cfp <- if (length(Par$coresForPrediction) == 1)
     rep(Par$coresForPrediction, Par$coresForPrediction) else Par$coresForPrediction
   parFun <- setupParFun(cfp)
-  parFun <- mapply
   # if (any(!is.na(cfp)) && length(cfp) > 0 && any(lengths(cfp))) {
   #   parFun <- mcmapply
   #   opts <- options("mc.cores" = length(coresList))
