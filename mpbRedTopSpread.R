@@ -22,12 +22,12 @@ defineModule(sim, list(
                   "CircStats", "data.table", "DEoptim", "EnvStats",
                   "gamlss", "ggplot2", "gt",
                   "KevanRastello/MPBforecasting@main",
-                  "PredictiveEcology/clusters@main (>=0.0.16)",
+                  "PredictiveEcology/clusters@fix/controlSetKeepsObjsDigest (>= 0.0.97)", # PredictiveEcology/clusters#74; @development once merged
                   "PredictiveEcology/SpaDES.core@box (>= 2.1.8.9010)",
                   "PredictiveEcology/LandR@development (>= 1.0.7.9007)",
                   "parallelly",
                   "PredictiveEcology/pemisc@development (>= 0.0.3.9001)",
-                  "PredictiveEcology/mpbutils (>= 0.1.3.9000)", "optimParallel", "purrr",
+                  "PredictiveEcology/mpbutils@development (>= 0.1.3.9003)", "optimParallel", "purrr",
                   "quickPlot", "raster", "RColorBrewer",
                   "PredictiveEcology/reproducible@AI (>= 2.1.2.9069)",
                   "PredictiveEcology/SpaDES.tools@development (>= 0.3.7.9021)",
@@ -35,6 +35,8 @@ defineModule(sim, list(
   parameters = rbind(
     defineParameter("cachePredict", "logical", TRUE, NA, NA,
                     "The function predictQuotedSpread can be Cached or not; default is TRUE"),
+    defineParameter("coarseFactor", "numeric", 4, 1, NA,
+                    "Factor by which the rasterToMatch-resolution inputs are aggregated before fitting and predicting; 1: none"),
     defineParameter("colNameForPrediction", "character", "ATKTREES", NA, NA,
                     "The column name in massAttacksDT that contains the values to predict from"),
     defineParameter("coresForPrediction", "integer", 10L, NA, NA,
@@ -345,7 +347,7 @@ dispersalFit <- function(sim) {
                           sim$massAttacksStack))
 
   stHere <- Sys.time()
-  set(allYears, NULL, "dirname", file.path(basename(outputPath(sim)), currentModule(sim), DEobjsDir))
+  set(allYears, NULL, "dirname", file.path(outputPath(sim), currentModule(sim), DEobjsDir))
   allYearsList <- split(allYears, by = "coresId")
   dirPre <- dir(unique(allYears[["dirname"]]))
   dirPreFull <- dir(unique(allYears[["dirname"]]), full.names = TRUE)
@@ -363,7 +365,6 @@ dispersalFit <- function(sim) {
     Map(fr = fls, function(fr) unlink(fr))
   }
 
-  browser()
   fitdataRanges <- parFun(
     allYearsList,
     # mc.cores = length(allYearsList),
@@ -433,7 +434,7 @@ dispersalFit <- function(sim) {
                               print(paste0("Done ", doing))
                               df
                             })
-      DEoutputFilenameAll <- file.path(basename(outputPath(sim)), currentModule(sim), DEobjsDir,
+      DEoutputFilenameAll <- file.path(outputPath(sim), currentModule(sim), DEobjsDir,
                                        paste0(paste("DE", Par$.runName, sample(10000, 1), round(Sys.time(), 0), sep = "_"), ".rds"))
       if (grepl("DE_SmallSA_wKRdata_X2010_X2012", DEoutputFilenameAll))
         browser()
@@ -543,7 +544,7 @@ Init <- function(sim) {
   propPineRas[nas] <- 0
 
   nams <- names(sim$massAttacksStack)
-  rasCoarse <- coarseRaster(sim$massAttacksStack)
+  rasCoarse <- coarseRaster(sim$massAttacksStack, fact = Par$coarseFactor)
 
   resRatio <- res(rasCoarse)[1]/res(sim$climateSuitabilityMaps)[1]
   sim$massAttacksStack <- Cache(terra::aggregate, sim$massAttacksStack,
@@ -577,7 +578,7 @@ Init <- function(sim) {
   if (is.null(Par$useKevan)) {
     rasTemplate <- terra::rast(sim$windSpeedStack)
 
-    k <- inSim$pointsA
+    k <- sim$pointsA
     MAXTREES <- P(sim)$stemsPerHaAvg * prod(res(sim$propPineRas)) / 100^2 ## TODO: round this?
     k$propPineRas <- k$pine_density/max(k$pine_density)
 
@@ -757,7 +758,7 @@ Validate <- function(sim) {
   namsGrep <- paste(nams, collapse = "|")
 
   optimOutFileDir <- dir(outputPath(sim), pattern = DEobjsDir, include.dirs = TRUE, recursive = TRUE, full.names = TRUE)
-  optimOutFileList <- dir(optimOutFileDir, pattern = paste0(.runName), full.names  = TRUE)
+  optimOutFileList <- dir(optimOutFileDir, pattern = paste0(Par$.runName), full.names  = TRUE)
   optimOutFileList <- grep(namsGrep, optimOutFileList, value = TRUE)
 
   veColnames <- colnames(sim$validationExperiment)
@@ -791,16 +792,14 @@ Validate <- function(sim) {
 
   quotedSpread <- getQuotedSpread(kernel = Par$dispersalKernel)
   # dt <- list()
-  digs <- CacheDigest(list(propPineRas, format(quotedSpread), # tminus1Nam,
+  digs <- CacheDigest(list(sim$propPineRas, format(quotedSpread), # tminus1Nam,
                            sim$climateSuitabilityMaps,
-                           sim$windDirStack, sim$windSpeedStack, sim$massAttacksDT,
-                           rasTemplate))$outputHash
+                           sim$windDirStack, sim$windSpeedStack, sim$massAttacksDT))$outputHash
 
 
   cfp <- if (length(Par$coresForPrediction) == 1)
     rep(Par$coresForPrediction, Par$coresForPrediction) else Par$coresForPrediction
   parFun <- setupParFun(cfp)
-  parFun <- mapply
   # if (any(!is.na(cfp)) && length(cfp) > 0 && any(lengths(cfp))) {
   #   parFun <- mcmapply
   #   opts <- options("mc.cores" = length(coresList))
@@ -818,7 +817,9 @@ Validate <- function(sim) {
   veShort <- ve[, .SD[1], by = file]
 
   #if () {
-  ageMap <- LandR::prepInputsStandAgeMap(dataSource = "SCANFI", dataYear = 2020, to = sim$studyArea) |> Cache()
+  ## cropTo/maskTo/projectTo, not `to` (which they abbreviate): LandR passes its rasterToMatch as `to`
+  ageMap <- LandR::prepInputsStandAgeMap(dataSource = "SCANFI", dataYear = 2020, cropTo = sim$studyArea,
+                                         maskTo = sim$studyArea, projectTo = sim$studyArea) |> Cache()
   ppr <- project(sim$propPineRas, ageMap)
   ppr[ageMap < 80] <- 0
   pprCoarse <- project(ppr, sim$propPineRas, method = "bilinear")
@@ -855,7 +856,6 @@ Validate <- function(sim) {
                      .functionName = paste("predictInner", StartTrainingYear, EndTrainingYear, PredictedYear, sep = "_"))
              # }
            })
-  browser()
   names(outs) <- veShort$file
 
   res <- rbindlist(lapply(outs, rbindlist, idcol = "predictYear"), idcol = "file")
@@ -885,7 +885,6 @@ Validate <- function(sim) {
 
 
 
-  summ[, diff(V1), by = "file"]
 
   set(ve, NULL, "predictYear", paste0("X", ve$PredictedYear))
   yearRangesSimple2 <- gsub(paste0(grepToEndYears, "+.+.rds"), "\\1_\\2", res[["file"]])
@@ -900,14 +899,21 @@ Validate <- function(sim) {
   namesForKevan <-
     c("NYearsTraining",	sty,	ety,	"PredictedYear",	"ForecastHorizon",	"CellID",	"TargetInfest")
   colnames(res2) %in% namesForKevan
-  browser() ##TODO "attacked" column may need to be changed to numAttackedTrees
+  ##TODO "attacked" column may need to be changed to numAttackedTrees
+  attackedTreesName <- Par$colNameForPrediction
   set(res2, NULL, "CCM", res2[[attackedTreesName]])
-  set(res2, NULL, "ForecastHorizon", res2$PredictedYear - res2$EndTrainingYear)
-  set(res2, NULL, "NYearsTraining", res2$EndTrainingYear - res2$StartTrainingYear)
-  keepCols <- c(intersect(colnames(res2), namesForKevan), pixelName, "CCM")
+  keepCols <- c(sty, ety, "PredictedYear", pixelName, "CCM")
   forK <- res2[, ..keepCols]
 
-  stop("This is the end of testing")
+  ## every fitted window x every cell of Kevan Rastello's grid, with his CellID, x and y
+  windows <- unique(sim$validationExperiment[ve[, c(sty, ety, "PredictedYear"), with = FALSE],
+                                             on = c(sty, ety, "PredictedYear")][
+    , c("NYearsTraining", sty, ety, "PredictedYear", "ForecastHorizon"), with = FALSE])
+  sim$forecastsForKevan <- forecastsOnKevanGrid(forK, sim$pointsA, sim$massAttacksStack, windows)
+  fn <- file.path(outputPath(sim), paste0("CCM_forecasts_", Par$.runName, ".csv"))
+  data.table::fwrite(sim$forecastsForKevan, fn)
+  message("Wrote ", NROW(sim$forecastsForKevan), " rows (", NROW(windows), " windows) to ", fn)
+  return(invisible(sim))
   # We don't have any ForecastingHorizon of 5 or 10 because all the pine is gone
 
   template <- terra::rast(sim$propPineRas)
@@ -1360,7 +1366,7 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
       numCoresNeeded <- length(cores) # This is one per true core on 4 machines, 56, 56, 28, 28 cores each
 
       # c("rgdal", "rgeos", "sf", "sp", "raster", "terra", "lwgeom")
-      reqdPkgs <- unique(c("PredictiveEcology/SpaDES.tools@development (HEAD)", # "raster",
+      reqdPkgs <- unique(c("SpaDES.tools", # names only: the workers library() each; reqdPkgs installs it. "raster",
                            "CircStats",
                            "data.table",
                            "purrr", "mpbutils", "gamlss",
@@ -1797,6 +1803,39 @@ propPineFromCD <- function(cd, sppEquiv, pgm, pineSpToUse) {
   propPineRas
 }
 
+## Forecasts on Kevan Rastello's grid (500 m, EPSG:3400): every window x every one of his cells, 0 where nothing is
+## predicted. His cellID numbers the unique (x, y) in order of x, then y (MPBforecasting::prepare_data); pointsA
+## carries it. A model pixel goes to the cell its centre falls in; pixels in the same cell are summed, and pixels
+## outside his grid are dropped.
+forecastsOnKevanGrid <- function(forK, pointsA, modelRas, windows, kevanCRS = "EPSG:3400") {
+  pa <- pointsA[!duplicated(pointsA$cellID), ]
+  xy <- sf::st_coordinates(sf::st_transform(pa, kevanCRS))
+  cells <- data.table(CellID = pa$cellID, x = round(xy[, 1], 3), y = round(xy[, 2], 3))
+  rs <- min(diff(sort(unique(round(cells$x)))))
+  kg <- terra::rast(xmin = min(cells$x) - rs / 2, xmax = max(cells$x) + rs / 2,
+                    ymin = min(cells$y) - rs / 2, ymax = max(cells$y) + rs / 2,
+                    resolution = rs, crs = kevanCRS)
+  kg[terra::cellFromXY(kg, as.matrix(cells[, c("x", "y")]))] <- cells$CellID
+
+  pix <- unique(forK[[pixelName]])
+  pxy <- terra::vect(terra::xyFromCell(modelRas, pix), crs = terra::crs(modelRas))
+  pixToCell <- data.table(pix, CellID = terra::extract(kg, terra::project(pxy, kevanCRS))[[2]])
+  setnames(pixToCell, "pix", pixelName)
+  if (all(is.na(pixToCell$CellID)))
+    warning("No predicted pixel falls inside Kevan's grid")
+
+  byCols <- setdiff(colnames(windows), c("NYearsTraining", "ForecastHorizon"))
+  pred <- pixToCell[forK, on = pixelName, nomatch = NULL][!is.na(CellID),
+                                                           .(CCM = sum(CCM)), by = c(byCols, "CellID")]
+  full <- windows[rep(seq_len(.N), each = NROW(cells))][, CellID := rep(cells$CellID, NROW(windows))]
+  full <- pred[full, on = c(byCols, "CellID")]
+  set(full, which(is.na(full$CCM)), "CCM", 0)
+  full <- cells[full, on = "CellID"]
+  setcolorder(full, c(colnames(windows), "CellID", "x", "y", "CCM"))
+  setorderv(full, c(byCols, "CellID"))
+  full[]
+}
+
 coarseRaster <- function(src, fact = 4) {
   rasTmplate <- raster(src)
   raster(raster::aggregate(rasTmplate, fact = fact))
@@ -1892,6 +1931,7 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
                          outputPath, currentModule, objFunInner) {
   DEout <- readRDS(file)
   maDTOrig <- copy(massAttacksDT)
+  attackedTreesName <- colNameForPrediction
   messageColoured("Predicting with ", file, colour = "col_br_blue")
 
   DEout <- unlist(DEout, recursive = FALSE)
@@ -1920,7 +1960,7 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
   for (row in seq(NROW(yrsToRm)))  {
     colsToKeep <- c("pixel", colNameForPrediction) # in massAttacksDT, it is singular -- pixel
     predNoZeros <- maDTOrig[layerName %in% yrsToRm$yrToRmPineCh, ..colsToKeep] # |> setNames(c(pixelName, attackedTreesName))
-    a <- pinePropDecrease(stemsPerHaAvg, propPineRas, predNoZeros)
+    a <- pinePropDecrease(stemsPerHaAvg, propPineRas, predNoZeros, attackedTreesName)
     # TODO remove the pines from both the propPineRas and maDTOrig
     propPineRas[predNoZeros[[pixelName]]] <- predNoZeros[[pinePropNewName]]
   }
@@ -2003,13 +2043,13 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
     numBeetlesLostToDispersal <- sum(predNoZeros[[attackedTreesName]])
 
     # Remove pine trees i.e., they are dead
-    predNoZeros <- pinePropDecrease(stemsPerHaAvg, propPineRas, predNoZeros)
+    predNoZeros <- pinePropDecrease(stemsPerHaAvg, propPineRas, predNoZeros, attackedTreesName)
     propPineRas[predNoZeros[[pixelName]]] <- predNoZeros[[pinePropNewName]]
 
     dt[[t1Nam]] <- pred
 
     if (isTRUE(attr(out, ".Cache")$newCache) || is.null(attr(out, ".Cache"))) {
-      predOutFilename <- file.path(basename(outputPath), currentModule, 'preds',
+      predOutFilename <- file.path(outputPath, currentModule, 'preds',
                                    paste0(paste("pred", .runName, startLabel,
                                                 endLabel, tail(predictYears, 1), t1Nam,
                                                 round(Sys.time(), 0), sep = "_"), ".rds"))
@@ -2065,7 +2105,7 @@ setupParFun <- function(coresList) {
 }
 
 
-pinePropDecrease <- function(stemsPerHaAvg, propPineRas, predNoZeros) {
+pinePropDecrease <- function(stemsPerHaAvg, propPineRas, predNoZeros, attackedTreesName) {
   nptn <- "numPineTreesNew"
   npt <- "numPineTrees"
   MAXTREES <- stemsPerHaAvg * prod(res(propPineRas)) / 100^2 ## TODO: round this?
@@ -2077,7 +2117,8 @@ pinePropDecrease <- function(stemsPerHaAvg, propPineRas, predNoZeros) {
   predNoZeros
 }
 
-attackedTreesName <- P(sim)$colNameForPrediction # "numAttackedTrees" # this is the same meaning as the columns with colNameForPrediction
+## attackedTreesName is P(sim)$colNameForPrediction, set in the functions that use it: at the top level of
+## the module no module is current, so P(sim) here gave NULL
 pixelName <- "pixel"
 # attackedTreesName <- "numAttackedTrees" # this is the same meaning as the columns with colNameForPrediction
 # pixelName <- "pixels"
