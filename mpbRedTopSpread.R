@@ -885,7 +885,6 @@ Validate <- function(sim) {
 
 
 
-  summ[, diff(V1), by = "file"]
 
   set(ve, NULL, "predictYear", paste0("X", ve$PredictedYear))
   yearRangesSimple2 <- gsub(paste0(grepToEndYears, "+.+.rds"), "\\1_\\2", res[["file"]])
