@@ -22,7 +22,7 @@ defineModule(sim, list(
                   "CircStats", "data.table", "DEoptim", "EnvStats",
                   "gamlss", "ggplot2", "gt",
                   "KevanRastello/MPBforecasting@main",
-                  "PredictiveEcology/clusters@fix/controlSetKeepsObjsDigest (>= 0.0.97)", # PredictiveEcology/clusters#74; @development once merged
+                  "PredictiveEcology/clusters@fix/failValueArgument (>= 0.0.98)", # PredictiveEcology/clusters#75; @development once merged
                   "PredictiveEcology/SpaDES.core@box (>= 2.1.8.9010)",
                   "PredictiveEcology/LandR@development (>= 1.0.7.9007)",
                   "parallelly",
@@ -1418,7 +1418,7 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
         ))
         print(stMem)
       } else {
-        DEout <- clusters:::DEoptimIterative2(fn = objFun,
+        DEout <- clusters::DEoptimIterative(fn = objFun,
                                               lower = lower,
                                               upper = upper,
                                               # itersToDo = seq(objsForDEoptim$control$itermax),
@@ -1432,7 +1432,10 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
                                               # doObjFunAssertions, Nreps, objFunCoresInternal, thresh, rep,
                                               .verbose = 1, .plots = Par$.plots,
                                               runName = .runName,
-                                              figurePath = figurePath, cachePath = paths$cachePath)
+                                              figurePath = figurePath, cachePath = paths$cachePath,
+                                              ## objFun is a summed -log-likelihood: real values pass 1e6 at 250 m;
+                                              ## it refuses with Inf (PredictiveEcology/clusters#75)
+                                              failValue = Inf)
       }
   }
   return(DEout)
