@@ -6,7 +6,7 @@ objFun <- function(p, propPineRas,
                    omitPastPines, # p_sdDist,
                    dispersalKernel,
                    maxDistance, windDirStack, windSpeedStack,
-                   likelihoodCells, toCellsForFit, objFunInner) {
+                   likelihoodCells, toCellsForFit, HaPerPixel, objFunInner) {
 
   # DEoptim, when used across a network, inefficiently moves large objects every time
   #   it calls makes an objFun call. Better to move the objects to each node's disk,
@@ -33,6 +33,8 @@ objFun <- function(p, propPineRas,
     likelihoodCells <- get("likelihoodCells", envir = .GlobalEnv)
   if (missing(toCellsForFit))
     toCellsForFit <- get("toCellsForFit", envir = .GlobalEnv)
+  if (missing(HaPerPixel))
+    HaPerPixel <- get("HaPerPixel", envir = .GlobalEnv)
 
   allYears <- names(massAttacksStack)
   years <- data.frame(
@@ -63,6 +65,7 @@ objFun <- function(p, propPineRas,
     windSpeedStack = windSpeedStack,
     dispersalKernel = dispersalKernel,
     likelihoodCells = likelihoodCells,
+    HaPerPixel = HaPerPixel,
     objFunInner # the function
   )
 
@@ -83,7 +86,8 @@ objFunInner <- function(
   # objFunValOnFail = 1e3,
   omitPastPines,
   mode = c("fit", "predict"),
-  likelihoodCells = "attacked"
+  likelihoodCells = "attacked",
+  HaPerPixel = NULL # non-NULL: the growth is fitted (dataset = "Ricker"), so regrow from p
 ) {
 
   mode <- mode[1]
@@ -92,6 +96,8 @@ objFunInner <- function(
   tminus1LayerNam <- grep(tminus1, names(windDirStack), value = TRUE)
 
   massAttacksDTThisYr <- massAttacksDT[layerName %in% t0LayerNam]
+  if (!is.null(HaPerPixel))
+    massAttacksDTThisYr <- grow(massAttacksDTThisYr, "Ricker", HaPerPixel, NULL, p)
   # rasterTemplate <- rast(massAttacksStack[[t0]])
   massAttackRasStart <- rasterTemplate
   massAttackRasStart[massAttacksDTThisYr$pixel] <- massAttacksDTThisYr$greenTreesYr_t # note green trees

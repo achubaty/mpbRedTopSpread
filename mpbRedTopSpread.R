@@ -43,7 +43,9 @@ defineModule(sim, list(
                     "The number of cores to use for `predictQuotedSpread`. These will be fork cluster cores."),
     defineParameter("dataset", "character", "Boone2011", NA, NA,
                     paste0("Which dataset to use for stand dynamic model fitting.",
-                    " One of 'Boone2011' (default), 'Berryman1979_fit', or 'Berryman1979_forced'. Others to be implemented later.")),
+                    " One of 'Boone2011' (default), 'Berryman1979_fit', or 'Berryman1979_forced'; or 'Ricker', a",
+                    " growth curve fitted with the dispersal kernel: log(R) = p_growthR0 + p_growthClimate * CLIMATE",
+                    " - (dispersers per ha) / p_growthK.")),
     defineParameter("growthInterval", "numeric", 1, NA, NA, "This describes the interval time between growth events"),
     # defineParameter("p_advectionDir", "numeric", 90, 0, 359.9999,
     #                 "The direction of the spread bias, in degrees from north"),
@@ -1361,6 +1363,14 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
   p <- pars$p
   lower <- pars$lower
   upper <- pars$upper
+  HaPerPixel <- NULL # objFunInner regrows each source year from p only when the growth is fitted
+  if (identical(params$dataset, "Ricker")) {
+    ## appended after the kernel's parameters: rickerGrowth() takes the last 3
+    p <- c(p, p_growthR0 = 0, p_growthClimate = 0, p_growthK = 1)
+    lower <- c(lower, -3, -5, 0.05)
+    upper <- c(upper, 4, 5, 50)
+    HaPerPixel <- prod(terra::res(massAttacksStack)) / 1e4
+  }
   likelihoodCells <- params$likelihoodCells
   toCellsForFit <- NULL
   if (identical(likelihoodCells, "allPine")) {
@@ -1563,7 +1573,7 @@ aggregateRasByDT <- function(ras, newRas, fn = sum) {
 }
 
 
-grow <- function(massAttacksDT, dataset, HaPerPixel, growthData) {#, year = NULL) {
+grow <- function(massAttacksDT, dataset, HaPerPixel, growthData, p = NULL) {#, year = NULL) {
   ## determine the actual growth based on the actual number of attacked trees/ha
   # layerNames <- unique(massAttacksDT$layerName)
   # if (!is.null(year)) layerNames <- grep(year, layerNames, value = TRUE)
@@ -1572,12 +1582,25 @@ grow <- function(massAttacksDT, dataset, HaPerPixel, growthData) {#, year = NULL
     massAttacksDT$ATKTREES - massAttacksDT$CONTROLLED else massAttacksDT$ATKTREES
   massAttacksDT[, greenTreesYr_t := 0]
   has <- dispersers > 0
-  massAttacksDT[has, greenTreesYr_t := xt(dispersers[has], CLIMATE, dataset,
-                                          HaPerPixel, growthData)]
+  if (identical(dataset, "Ricker")) {
+    ## fitted with the kernel: unknown until p is
+    if (is.null(p)) massAttacksDT[, greenTreesYr_t := NA_real_] else
+      massAttacksDT[has, greenTreesYr_t := rickerGrowth(dispersers[has], CLIMATE, HaPerPixel, p)]
+  } else {
+    massAttacksDT[has, greenTreesYr_t := xt(dispersers[has], CLIMATE, dataset,
+                                            HaPerPixel, growthData)]
+  }
 
   return(massAttacksDT)
 }
 
+
+#' Ricker growth: dispersers * R, log(R) = r0 + c * climate - (dispersers per ha) / K
+#' @param p The fitted parameters; the last 3 are p_growthR0, p_growthClimate, p_growthK (trees/ha).
+rickerGrowth <- function(dispersers, climate, HaPerPixel, p) {
+  gp <- tail(as.vector(p), 3)
+  dispersers * exp(gp[1] + gp[2] * climate - dispersers / HaPerPixel / gp[3])
+}
 
 hist.DEoptim <- function(DEobj, paramNames) {
   dt <- as.data.table(DEobj$member$pop)
@@ -1807,7 +1830,7 @@ stacksPredVObs <- function(massAttacksStack, predictedStack, propPineMap, thresh
 
 #' @param massAttacksDT A data.table with `colNameForPrediction` column.
 growPredict <- function(massAttacksDT, thresholdAttackTreesMinDetectable, colNameForPrediction,
-                        growDataset, growthData, HaPerPixel) {
+                        growDataset, growthData, HaPerPixel, p = NULL) {
   #if (missing(growYear))
   #  growYear <- currentTime
   # if (NROW(predictedDT) == 0) {
@@ -1828,7 +1851,7 @@ growPredict <- function(massAttacksDT, thresholdAttackTreesMinDetectable, colNam
     # browser()
     message("The number of attacked trees has fallen below sim$thresholdAttackTreesMinDetectable; the outbreak is over!")
   }
-  grow(massAttacksDTforPredict, growDataset, HaPerPixel, growthData)
+  grow(massAttacksDTforPredict, growDataset, HaPerPixel, growthData, p)
 }
 
 colnamesToDEout <- function(fit_mpbSpreadOptimizer, paramNames = c("p_meanDist", "p_advectionMag", "p_sdDist", "p_rescaler")) {
@@ -2078,7 +2101,7 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
                                             colNameForPrediction = colNameForPrediction,
                                             growDataset = growDataset,
                                             growthData = growthData,
-                                            HaPerPixel = HaPerPixel)
+                                            HaPerPixel = HaPerPixel, p = p)
 
     message("Mean pixel growth rate: ", round(mean(massAttacksDT_t0_1Yr$greenTreesYr_t/massAttacksDT_t0_1Yr$ATKTREES), 3))
     hasBeetleMap <- terra::rast(massAttacksStack[[t0Nam]])# > 1
