@@ -87,6 +87,10 @@ defineModule(sim, list(
                           "attacks scaled to the observed total in the fit and by 18 in prediction. 'allPine':",
                           "also the pine cells that stayed unattacked (as 0), the same cells prediction scores,",
                           "with a fitted multiplier (p_log10Rescaler) used in both.")),
+    defineParameter("maxYearsHostAttacked", "numeric", 5, 1, NA,
+                    paste("In prediction, each year a pixel is attacked it loses at least 1/maxYearsHostAttacked of",
+                          "its starting pine (or the trees attacked, if more), so a pixel attacked this many years",
+                          "in a row has no host left. Applied to the observed years before the forecast too.")),
     defineParameter("windowsToFit", "character", NA_character_, NA, NA,
                     "Training windows to fit, e.g. 'X2009_X2010'; NA fits them all."),
     defineParameter("type", "character", "DEoptim", NA, NA,
@@ -855,6 +859,7 @@ Validate <- function(sim) {
                           dispersalKernel = Par$dispersalKernel,
                           thresholdPineProportion = Par$thresholdPineProportion,
                           likelihoodCells = Par$likelihoodCells,
+                          maxYearsHostAttacked = Par$maxYearsHostAttacked,
                           dig = digs, outputPath = outputPath(sim),
                           currentModule = currentModule(sim), objFunInner = objFunInner) |>
                Cache(omitArgs = c("quotedSpread", "propPineRas", "massAttacksDT", "massAttacksStack",
@@ -1961,7 +1966,8 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
                          thresholdAttackTreesMinDetectable,
                          colNameForPrediction, growDataset,
                          growthData, HaPerPixel, .runName, maxDistance,
-                         dispersalKernel, thresholdPineProportion, likelihoodCells, dig,
+                         dispersalKernel, thresholdPineProportion, likelihoodCells,
+                         maxYearsHostAttacked, dig,
                          outputPath, currentModule, objFunInner) {
   DEout <- readRDS(file)
   maDTOrig <- copy(massAttacksDT)
@@ -1991,10 +1997,13 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
   currentYear <- currentYearCh  |> as.integer()
   yrsToRm <- data.table(yrToRmPine = seq(earliestYear, currentYear))
   set(yrsToRm, NULL, "yrToRmPineCh", sapply(yrsToRm$yrToRmPine, grep, x = allNams, value = TRUE))
+  propPineStart <- values(propPineRas, mat = FALSE) # the host each pixel starts with
   for (row in seq(NROW(yrsToRm)))  {
     colsToKeep <- c("pixel", colNameForPrediction) # in massAttacksDT, it is singular -- pixel
-    predNoZeros <- maDTOrig[layerName %in% yrsToRm$yrToRmPineCh, ..colsToKeep] # |> setNames(c(pixelName, attackedTreesName))
-    a <- pinePropDecrease(stemsPerHaAvg, propPineRas, predNoZeros, attackedTreesName)
+    ## one observed year per pass (every pass used to remove all the years again)
+    predNoZeros <- maDTOrig[layerName %in% yrsToRm$yrToRmPineCh[row], ..colsToKeep] # |> setNames(c(pixelName, attackedTreesName))
+    pinePropDecrease(stemsPerHaAvg, propPineRas, predNoZeros, attackedTreesName,
+                     propPineStart, maxYearsHostAttacked)
     # TODO remove the pines from both the propPineRas and maDTOrig
     propPineRas[predNoZeros[[pixelName]]] <- predNoZeros[[pinePropNewName]]
   }
@@ -2074,7 +2083,8 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
     numBeetlesLostToDispersal <- sum(predNoZeros[[attackedTreesName]])
 
     # Remove pine trees i.e., they are dead
-    predNoZeros <- pinePropDecrease(stemsPerHaAvg, propPineRas, predNoZeros, attackedTreesName)
+    predNoZeros <- pinePropDecrease(stemsPerHaAvg, propPineRas, predNoZeros, attackedTreesName,
+                                    propPineStart, maxYearsHostAttacked)
     propPineRas[predNoZeros[[pixelName]]] <- predNoZeros[[pinePropNewName]]
 
     dt[[t1Nam]] <- pred
@@ -2136,14 +2146,21 @@ setupParFun <- function(coresList) {
 }
 
 
-pinePropDecrease <- function(stemsPerHaAvg, propPineRas, predNoZeros, attackedTreesName) {
+pinePropDecrease <- function(stemsPerHaAvg, propPineRas, predNoZeros, attackedTreesName,
+                             propPineStart, maxYearsHostAttacked = 5) {
   nptn <- "numPineTreesNew"
   npt <- "numPineTrees"
   MAXTREES <- stemsPerHaAvg * prod(res(propPineRas)) / 100^2 ## TODO: round this?
-  numPineTrees <- propPineRas[predNoZeros[[pixelName]]] * MAXTREES
+  pix <- predNoZeros[[pixelName]]
+  numPineTrees <- values(propPineRas, mat = FALSE)[pix] * MAXTREES
   set(predNoZeros, NULL, npt, numPineTrees)
   set(predNoZeros, NULL, attackedTreesName, pmin(predNoZeros[[npt]], predNoZeros[[attackedTreesName]]))
-  set(predNoZeros, NULL, nptn, predNoZeros[[npt]] - predNoZeros[[attackedTreesName]])
+  ## an attacked pixel loses at least 1/maxYearsHostAttacked of its starting host each year, so after that
+  ## many attacked years it has none (it then drops out of the cells that can be attacked)
+  lost <- pmax(predNoZeros[[attackedTreesName]], propPineStart[pix] * MAXTREES / maxYearsHostAttacked)
+  left <- predNoZeros[[npt]] - lost
+  left[left < 1e-6 * MAXTREES] <- 0 # no rounding remainder left as host
+  set(predNoZeros, NULL, nptn, left)
   set(predNoZeros, NULL, pinePropNewName, predNoZeros[[nptn]] / MAXTREES)
   predNoZeros
 }
