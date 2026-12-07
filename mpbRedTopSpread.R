@@ -27,7 +27,7 @@ defineModule(sim, list(
                   "PredictiveEcology/LandR@development (>= 1.0.7.9007)",
                   "parallelly",
                   "PredictiveEcology/pemisc@development (>= 0.0.3.9001)",
-                  "PredictiveEcology/mpbutils@development (>= 0.1.3.9003)", "optimParallel", "purrr",
+                  "PredictiveEcology/mpbutils@fix/xt-boone-log-base (>= 0.1.3.9004)", "optimParallel", "purrr",
                   "quickPlot", "raster", "RColorBrewer",
                   "PredictiveEcology/reproducible@AI (>= 2.1.2.9069)",
                   "PredictiveEcology/SpaDES.tools@development (>= 0.3.7.9021)",
@@ -601,9 +601,11 @@ Init <- function(sim) {
     objs <- c("windSpeedStack" = "wind_speed",
               "propPineRas" = "propPineRas",
               "massAttacksStack" = "infestations")
+    ## Kevan's data record the attacked trees that were controlled (cut and burned); they produce no beetles
+    if ("controlled" %in% names(k)) objs <- c(objs, "controlledStack" = "controlled")
 
     # windspeed
-    allRas <- lapply(1:3, function(x) {
+    allRas <- lapply(seq_along(objs), function(x) {
       stk <- lapply(seq_along(yrs), function(x) rasTemplate)
       names(stk) <- rasNames
       stk
@@ -618,7 +620,7 @@ Init <- function(sim) {
 
 
       for (lay in seq_along(objs)) {
-        if (objs[[lay]] %in% "infestations")
+        if (objs[[lay]] %in% c("infestations", "controlled"))
           ras1 <- rasterize(pts, ras1, field = objs[[lay]], fun = "sum")
         else
           ras1 <- rasterize(pts, ras1, field = objs[[lay]], fun = "mean")
@@ -631,6 +633,8 @@ Init <- function(sim) {
     stacks[[objs[[2]]]] <- terra::mean( stacks[[objs[[2]]]])
 
     sim$windDirStack <- sim$windDirStack[[names(stacks$windSpeedStack)]]
+    mod$controlledStack <- stacks$controlledStack
+    stacks$controlledStack <- NULL
     list2env(stacks, envir(sim))
 
   }
@@ -652,6 +656,11 @@ Init <- function(sim) {
   }
   ),
   by = "layerName"]
+  if (!is.null(mod$controlledStack))
+    sim$massAttacksDT[, CONTROLLED := {
+      v <- unlist(terra::extract(mod$controlledStack[[.BY[[1]]]], cbind(x, y)))
+      pmin(ifelse(is.na(v), 0, v), ATKTREES)
+    }, by = "layerName"]
 
   sim$predictedDT <- sim$massAttacksDT[0]
 
@@ -1558,8 +1567,13 @@ grow <- function(massAttacksDT, dataset, HaPerPixel, growthData) {#, year = NULL
   ## determine the actual growth based on the actual number of attacked trees/ha
   # layerNames <- unique(massAttacksDT$layerName)
   # if (!is.null(year)) layerNames <- grep(year, layerNames, value = TRUE)
-  massAttacksDT[, greenTreesYr_t := xt(ATKTREES, CLIMATE, dataset,
-                                                                HaPerPixel, growthData)]
+  ## controlled trees (cut and burned) produce no beetles
+  dispersers <- if ("CONTROLLED" %in% names(massAttacksDT))
+    massAttacksDT$ATKTREES - massAttacksDT$CONTROLLED else massAttacksDT$ATKTREES
+  massAttacksDT[, greenTreesYr_t := 0]
+  has <- dispersers > 0
+  massAttacksDT[has, greenTreesYr_t := xt(dispersers[has], CLIMATE, dataset,
+                                          HaPerPixel, growthData)]
 
   return(massAttacksDT)
 }
@@ -2029,6 +2043,15 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
   }
   maDT <- maDTOrig[layerName %in% endLabel]
 
+  ## predicted years have no control records: control the share observed up to the forecast start
+  controlShare <- 0
+  if ("CONTROLLED" %in% names(maDTOrig)) {
+    known <- maDTOrig[as.integer(gsub("[^0-9]", "", layerName)) <= currentYear]
+    controlShare <- sum(known$CONTROLLED) / sum(known$ATKTREES)
+    message("Control share in predicted years: ", round(controlShare, 3),
+            " (controlled / attacked trees, ", earliestYearCh, "-", currentYearCh, ")")
+  }
+
   set(maDT, NULL, "greenTreesYr_t", NULL)
 
   growYearLabel <- endLabel
@@ -2124,6 +2147,8 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
       ATKTREES = predNoZeros[[attackedTreesName]],
       layerName = t1Nam
     )
+    if ("CONTROLLED" %in% names(maDTOrig))
+      set(maDTNew, NULL, "CONTROLLED", maDTNew$ATKTREES * controlShare)
     xys <- terra::xyFromCell(climateSuitabilityMaps[[t1Nam]], cell = predNoZeros[[pixelName]])
     maDT <- data.table(maDTNew, xys)
 
