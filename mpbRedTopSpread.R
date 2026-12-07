@@ -1317,25 +1317,25 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
   pars <- switch(kern,
                  weibul = {
                    ll$p <- do.call(c, params[c("p_meanDist", "p_advectionMag", "p_sdDist")])
-                   ll$lower <- c(5000,  lower_advectionMag,  0.01)
+                   ll$lower <- c(250,  lower_advectionMag,  0.01)
                    ll$upper <- c(upper_meanDist, upper_advectionMag, upper_sdDist) # changed Feb 21, 2025 Eliot: was 105000, 2000, 3.5
                    ll
                  },
                  genera = {
                    ll$p <- do.call(c, params[c("p_meanDist", "p_advectionMag", "p_sdDist", "p_nu")])#, "p_advectionDir")])
-                   ll$lower <- c(5000,  lower_advectionMag,  0.3, 0.5)
+                   ll$lower <- c(250,  lower_advectionMag,  0.3, 0.5)
                    ll$upper <- c(upper_meanDist, upper_advectionMag, upper_sdDist, 10)
                    ll
                  },
                  expone = {
                    ll$p <- do.call(c, params[c("p_meanDist", "p_advectionMag")])
-                   ll$lower <- c(5000,  lower_advectionMag)
+                   ll$lower <- c(250,  lower_advectionMag)
                    ll$upper <- c(upper_meanDist, upper_advectionMag)
                    ll
                  },
                  twodt = {
                    ll$p <- do.call(c, params[c("p_meanDist", "p_advectionMag", "p_sdDist")])
-                   ll$lower <- c(5000,  0.1,  0.01)
+                   ll$lower <- c(250,  0.1,  0.01)
                    ll$upper <- c(upper_meanDist, upper_advectionMag, upper_sdDist)
                    ll
                  },
@@ -1349,7 +1349,7 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
   if (identical(likelihoodCells, "allPine")) {
     p <- c(p, p_log10Rescaler = 0) # the last parameter; see objFunInner
     lower <- c(lower, -2)
-    upper <- c(upper, 4)
+    upper <- c(upper, 8)
     ## each tEnd's scored cells: its attacked cells plus the cells prediction would score from t0's attacks
     lays <- names(massAttacksStack)
     toCellsForFit <- setNames(lapply(seq_along(lays)[-1], function(i) {
