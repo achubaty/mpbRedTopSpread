@@ -6,7 +6,7 @@ objFun <- function(p, propPineRas,
                    omitPastPines, # p_sdDist,
                    dispersalKernel,
                    maxDistance, windDirStack, windSpeedStack,
-                   objFunInner) {
+                   likelihoodCells, toCellsForFit, objFunInner) {
 
   # DEoptim, when used across a network, inefficiently moves large objects every time
   #   it calls makes an objFun call. Better to move the objects to each node's disk,
@@ -29,12 +29,18 @@ objFun <- function(p, propPineRas,
     windDirStack <- get("windDirStack", envir = .GlobalEnv)
   if (missing(windSpeedStack))
     windSpeedStack <- get("windSpeedStack", envir = .GlobalEnv)
+  if (missing(likelihoodCells))
+    likelihoodCells <- get("likelihoodCells", envir = .GlobalEnv)
+  if (missing(toCellsForFit))
+    toCellsForFit <- get("toCellsForFit", envir = .GlobalEnv)
 
   allYears <- names(massAttacksStack)
   years <- data.frame(
     t0 = allYears[-length(allYears)],
     tEnd = allYears[-1],
     tminus1 = names(windDirStack))
+  if (!is.null(toCellsForFit)) # likelihoodCells = "allPine": each year's cells, computed once by the caller
+    years$toCells <- unname(toCellsForFit[years$tEnd])
 
   # sampleSizes <- massAttacksDT[, .N, by = "layerName"]
   # keepLayers <- sampleSizes$layerName[sampleSizes$N > 1]
@@ -56,6 +62,7 @@ objFun <- function(p, propPineRas,
     windDirStack = windDirStack,
     windSpeedStack = windSpeedStack,
     dispersalKernel = dispersalKernel,
+    likelihoodCells = likelihoodCells,
     objFunInner # the function
   )
 
@@ -75,7 +82,8 @@ objFunInner <- function(
   ...,
   # objFunValOnFail = 1e3,
   omitPastPines,
-  mode = c("fit", "predict")
+  mode = c("fit", "predict"),
+  likelihoodCells = "attacked"
 ) {
 
   mode <- mode[1]
@@ -97,7 +105,9 @@ objFunInner <- function(
   if (missing(toCells)) {
     toCells <- madtTend$pixel
   }
-  ATKTREESNextYear <- madtTend$ATKTREES
+  ## cells not attacked in tEnd score 0 (likelihoodCells = "allPine" passes them in toCells)
+  ATKTREESNextYear <- madtTend$ATKTREES[match(toCells, madtTend$pixel)]
+  ATKTREESNextYear[is.na(ATKTREESNextYear)] <- 0
   # atksRasNextYr <- massAttacksStack[[tEnd]]
   # }
   # wh <- which(atksRasNextYr[] > 0)
@@ -129,7 +139,9 @@ objFunInner <- function(
   expectedNum <- out$val # * 1125 * prod(res(massAttackRasStart))/1e4
 
   # Rescale -- we are interested in the distribution, not the absolute values -- maybe?: TODO
-  p_rescaler <- if (mode == "fit") p_rescaler <- sum(ATKTREESNextYear)/totalPropaguleNumber else 18
+  p_rescaler <- if (identical(likelihoodCells, "allPine")) {
+    10^p[[length(p)]] # fitted: p_log10Rescaler, the last parameter
+  } else if (mode == "fit") sum(ATKTREESNextYear)/totalPropaguleNumber else 18
 
   # p_rescaler <- sum(ATKTREESNextYear)/sum(expectedNum)
   # p_rescaler <- p["p_rescaler"]

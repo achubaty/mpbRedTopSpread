@@ -82,6 +82,13 @@ defineModule(sim, list(
     defineParameter("stemsPerHaAvg", "integer", 1125L, NA, NA,
                     paste("The average number of pine stems per ha in the study area.",
                           "Taken from Whitehead & Russo (2005), Cooke & Carroll (2017).")),
+    defineParameter("likelihoodCells", "character", "attacked", NA, NA,
+                    paste("Which cells the fit scores. 'attacked': only those attacked the next year, with the",
+                          "attacks scaled to the observed total in the fit and by 18 in prediction. 'allPine':",
+                          "also the pine cells that stayed unattacked (as 0), the same cells prediction scores,",
+                          "with a fitted multiplier (p_log10Rescaler) used in both.")),
+    defineParameter("windowsToFit", "character", NA_character_, NA, NA,
+                    "Training windows to fit, e.g. 'X2009_X2010'; NA fits them all."),
     defineParameter("type", "character", "DEoptim", NA, NA,
                     paste("One of several modes of running this module:",
                           "'DEoptim', 'optim', 'runOnce', 'validate', 'predict' or 'nofit'.")),
@@ -336,8 +343,8 @@ dispersalFit <- function(sim) {
   coresForDF <- rep(names(coresList), length.out = NROW(allYears))
   allYears[, coresId := coresForDF]
 
-  # To run just a subset of the allYears
-  # allYears <- allYears[grep("2009", t0)][1, ]
+  if (!all(is.na(Par$windowsToFit)))
+    allYears <- allYears[paste0(t0, "_", tEnd) %in% Par$windowsToFit]
 
   parFun <- setupParFun(coresList)
   parFun <- mapply
@@ -847,6 +854,7 @@ Validate <- function(sim) {
                           .runName = Par$.runName, maxDistance = Par$maxDistance,
                           dispersalKernel = Par$dispersalKernel,
                           thresholdPineProportion = Par$thresholdPineProportion,
+                          likelihoodCells = Par$likelihoodCells,
                           dig = digs, outputPath = outputPath(sim),
                           currentModule = currentModule(sim), objFunInner = objFunInner) |>
                Cache(omitArgs = c("quotedSpread", "propPineRas", "massAttacksDT", "massAttacksStack",
@@ -1336,6 +1344,20 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
   p <- pars$p
   lower <- pars$lower
   upper <- pars$upper
+  likelihoodCells <- params$likelihoodCells
+  toCellsForFit <- NULL
+  if (identical(likelihoodCells, "allPine")) {
+    p <- c(p, p_log10Rescaler = 0) # the last parameter; see objFunInner
+    lower <- c(lower, -2)
+    upper <- c(upper, 4)
+    ## each tEnd's scored cells: its attacked cells plus the cells prediction would score from t0's attacks
+    lays <- names(massAttacksStack)
+    toCellsForFit <- setNames(lapply(seq_along(lays)[-1], function(i) {
+      t0Pix <- massAttacksDT[layerName == lays[i - 1]]$pixel
+      union(massAttacksDT[layerName == lays[i]]$pixel,
+            cellsThatCanBeAttacked(massAttacksStack[[1]], t0Pix, propPineRas, params$thresholdPineProportion))
+    }), lays[-1])
+  }
 
   # p_sdDist <- p["p_sdDist"] # sqrt(variance(of the Weibull distribution)) --> contributes to shape and scale parameters
   p_advectionMag <- p["p_advectionMag"]
@@ -1920,6 +1942,15 @@ yearsAndNamesForClimate <- function(climateStack) {
 
 
 
+## The cells a year's attacks can reach: pine (above `threshold`) within `bufferDist` of an attacked cell.
+## Prediction scores these; with likelihoodCells = "allPine" the fit does too.
+cellsThatCanBeAttacked <- function(template, sourceCells, propPineRas, threshold, bufferDist = 2e5) {
+  hasBeetle <- terra::rast(template)
+  hasBeetle[sourceCells] <- 1
+  near <- which(values(terra::buffer(hasBeetle, bufferDist), mat = FALSE))
+  intersect(which(values(propPineRas, mat = FALSE) > threshold), near)
+}
+
 predictInner <- function(file, objsToExport, simLs, simEnvir,
                          EndTrainingYear, PredictedYear,
                          StartTrainingYear, layerName, endLabel, startLabel,
@@ -1930,7 +1961,7 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
                          thresholdAttackTreesMinDetectable,
                          colNameForPrediction, growDataset,
                          growthData, HaPerPixel, .runName, maxDistance,
-                         dispersalKernel, thresholdPineProportion, dig,
+                         dispersalKernel, thresholdPineProportion, likelihoodCells, dig,
                          outputPath, currentModule, objFunInner) {
   DEout <- readRDS(file)
   maDTOrig <- copy(massAttacksDT)
@@ -2000,11 +2031,8 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
     message("Mean pixel growth rate: ", round(mean(massAttacksDT_t0_1Yr$greenTreesYr_t/massAttacksDT_t0_1Yr$ATKTREES), 3))
     hasBeetleMap <- terra::rast(massAttacksStack[[t0Nam]])# > 1
     hasBeetleMap[maDT$pixel] <- maDT[[colNameForPrediction]]
-    bufferedMap <- buffer(hasBeetleMap, 2e5)
-    bufferedMapWh <- which(values(bufferedMap, mat = FALSE))
     propPineRas <- if (length(propPineRas) == 1) propPineRas else propPineRas[[tminus1Nam]]
-    whPixelsHavePine <- which(values(propPineRas, mat = FALSE) > thresholdPineProportion)
-    toCells <- intersect(whPixelsHavePine, bufferedMapWh)
+    toCells <- cellsThatCanBeAttacked(hasBeetleMap, maDT$pixel, propPineRas, thresholdPineProportion)
 
     if (FALSE) { # map it
       couldHaveBeetleNextYear <- terra::rast(hasBeetleMap)
@@ -2031,7 +2059,7 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
       maxDistance = maxDistance,
       # objFunValOnFail = 1e3,
       omitPastPines = omitPastPines,
-      mode = "predict"
+      mode = "predict", likelihoodCells = likelihoodCells
     ) |> Cache(useCache = identical(py, 1L),
                omitArgs = c("quotedSpread", "propPineRas", "windDirStack", "windSpeedStack", "rasTemplate"),
                .cacheExtra = digs, verbose = 0)
