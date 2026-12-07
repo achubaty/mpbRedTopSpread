@@ -179,5 +179,8 @@ argsSetup <- function(to, from, toCells, fromCell, distanceFunction,
     windSpeed = values(windSpeedRas, mat = FALSE),
     windDir = values(windDirRas, mat = FALSE),
     p_meanDist = p[1],# rlnorm(1, log(p[[1]]), log(p[4])),#p_meanDist = rlnorm(1, log(p[[1]]), log(p[[5]])), with estimating p_advectionDir
-    maxDistance = maxDistance)
+    maxDistance = maxDistance,
+    ## objFunInner's likelihoodCells, seen from the quotedSpread being evaluated
+    perCellShare = identical(get0("likelihoodCells", envir = parent.frame(), ifnotfound = "attacked"), "allPine"),
+    cellArea = prod(terra::res(landscape)))
 }

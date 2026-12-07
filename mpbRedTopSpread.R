@@ -83,14 +83,16 @@ defineModule(sim, list(
                     paste("The average number of pine stems per ha in the study area.",
                           "Taken from Whitehead & Russo (2005), Cooke & Carroll (2017).")),
     defineParameter("likelihoodCells", "character", "attacked", NA, NA,
-                    paste("Which cells the fit scores. 'attacked': only those attacked the next year, with the",
-                          "attacks scaled to the observed total in the fit and by 18 in prediction. 'allPine':",
-                          "also the pine cells that stayed unattacked (as 0), the same cells prediction scores,",
-                          "with a fitted multiplier (p_log10Rescaler) used in both.")),
-    defineParameter("maxYearsHostAttacked", "numeric", 5, 1, NA,
-                    paste("In prediction, each year a pixel is attacked it loses at least 1/maxYearsHostAttacked of",
-                          "its starting pine (or the trees attacked, if more), so a pixel attacked this many years",
-                          "in a row has no host left. Applied to the observed years before the forecast too.")),
+                    paste("'attacked': the fit scores only cells attacked the next year, the kernel is a density",
+                          "per metre, and attacks are scaled to the observed total in the fit and by 18 in",
+                          "prediction. 'allPine': the fit also scores the pine cells that stayed unattacked (as",
+                          "0), the same cells prediction scores; the kernel gives each cell's share of a source's",
+                          "dispersers; and only the post-growth dispersers (greenTreesYr_t) are distributed,",
+                          "with no multiplier.")),
+    defineParameter("yearsToExhaustHost", "numeric", c(5, 6), 1, NA,
+                    paste("Prediction removes attacked trees from a pixel's host. The host, in the attack data's",
+                          "units, is calibrated so a pixel attacked this many years in a row has none left: the",
+                          "median of (total attacks / pine share) over the observed runs of that many years.")),
     defineParameter("windowsToFit", "character", NA_character_, NA, NA,
                     "Training windows to fit, e.g. 'X2009_X2010'; NA fits them all."),
     defineParameter("type", "character", "DEoptim", NA, NA,
@@ -826,6 +828,8 @@ Validate <- function(sim) {
 
   setorderv(ve, "PredictedYear", order = -1L)
   veShort <- ve[, .SD[1], by = file]
+  hostPerHa <- hostAttacksPerHa(sim$massAttacksDT, sim$propPineRas, Par$yearsToExhaustHost,
+                                colNameForPrediction = Par$colNameForPrediction)
 
   #if () {
   ## cropTo/maskTo/projectTo, not `to` (which they abbreviate): LandR passes its rasterToMatch as `to`
@@ -847,7 +851,7 @@ Validate <- function(sim) {
                           StartTrainingYear = StartTrainingYear, endLabel = endLabel, startLabel = startLabel,
                           massAttacksDT = sim$massAttacksDT, massAttacksStack = sim$massAttacksStack,
                           quotedSpread = quotedSpread, # windStacksDig = windStacksDig,
-                          stemsPerHaAvg = Par$stemsPerHaAvg,
+                          hostPerHa = hostPerHa,
                           windDirStack = sim$windDirStack, windSpeedStack = sim$windSpeedStack,
                           propPineRas = sim$propPineRas, climateSuitabilityMaps = sim$climateSuitabilityMaps,
                           thresholdAttackTreesMinDetectable = sim$thresholdAttackTreesMinDetectable,
@@ -859,7 +863,6 @@ Validate <- function(sim) {
                           dispersalKernel = Par$dispersalKernel,
                           thresholdPineProportion = Par$thresholdPineProportion,
                           likelihoodCells = Par$likelihoodCells,
-                          maxYearsHostAttacked = Par$maxYearsHostAttacked,
                           dig = digs, outputPath = outputPath(sim),
                           currentModule = currentModule(sim), objFunInner = objFunInner) |>
                Cache(omitArgs = c("quotedSpread", "propPineRas", "massAttacksDT", "massAttacksStack",
@@ -1352,9 +1355,6 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
   likelihoodCells <- params$likelihoodCells
   toCellsForFit <- NULL
   if (identical(likelihoodCells, "allPine")) {
-    p <- c(p, p_log10Rescaler = 0) # the last parameter; see objFunInner
-    lower <- c(lower, -2)
-    upper <- c(upper, 8)
     ## each tEnd's scored cells: its attacked cells plus the cells prediction would score from t0's attacks
     lays <- names(massAttacksStack)
     toCellsForFit <- setNames(lapply(seq_along(lays)[-1], function(i) {
@@ -1482,7 +1482,7 @@ distanceFunction <- function(dist, # angle,
                              landscape, fromCell, toCells, fromXY, toXYs, # nextYrVec,
                              propPineRas, p_advectionMag, windDir, p_meanDist, p_sdDist,
                              dispersalKernel, # maxDistance,
-                             windSpeed, p_nu = NULL) {
+                             windSpeed, p_nu = NULL, perCellShare = FALSE, cellArea = NULL) {
 
   if (p_advectionMag > 0) {
     # fromAndToXY <- xyFromCell(propPineRas, c(fromCell, toCells))
@@ -1520,6 +1520,16 @@ distanceFunction <- function(dist, # angle,
   }
 
   prob <- kernelFn(p_meanDist, p_sdDist, dispersalKernel, dist, p_nu = p_nu)
+  if (isTRUE(perCellShare)) {
+    ## `prob` is a density per metre of distance: summed over cells it is 2*pi*meanDist/cellArea, not 1,
+    ## and 0 in the source cell. The share of the source's dispersers landing in a cell is the 2-D density
+    ## f(r) / (2*pi*r) times the cell's area; within the cell's own radius, the chance of landing there.
+    A <- cellArea # m^2; `landscape` arrives here as values, without a resolution
+    R <- sqrt(A / pi)
+    own <- dist < R
+    prob[!own] <- prob[!own] / (2 * pi * dist[!own]) * A
+    if (any(own)) prob[own] <- kernelCdf(R, p_meanDist, p_sdDist, dispersalKernel, p_nu = p_nu)
+  }
 
   ll <- landscape[fromCell] # THIS BRINGS THE NUMBER OF SOURCE RED TREES INTO THE DISTANCE CALCULATION
 
@@ -1622,6 +1632,19 @@ kernelFn <- function(p_meanDist, p_sdDist, dispersalKernel, dist, p_nu) {
   if (any(nonFinites))
     prob[nonFinites] <- 0
   prob
+}
+
+## P(distance <= r) for kernelFn()'s kernels
+kernelCdf <- function(r, p_meanDist, p_sdDist, dispersalKernel, p_nu = NULL) {
+  k <- tolower(dispersalKernel)
+  if (grepl("weib", k)) {
+    ss <- weibullShapeScale(p_meanDist, p_sdDist)
+    stats::pweibull(r, shape = ss$shape, scale = ss$scale)
+  } else if (!grepl("twodt|generalgamma", k)) {
+    stats::pexp(r, rate = 1 / p_meanDist)
+  } else {
+    stats::integrate(function(d) kernelFn(p_meanDist, p_sdDist, dispersalKernel, d, p_nu = p_nu), 0, r)$value
+  }
 }
 
 weibullShapeScale <- function(p_meanDist, p_sdDist) {
@@ -1961,13 +1984,12 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
                          StartTrainingYear, layerName, endLabel, startLabel,
                          massAttacksDT, propPineRas,
                          massAttacksStack, quotedSpread, # windStacksDig,
-                         stemsPerHaAvg = stemsPerHaAvg,
+                         hostPerHa,
                          windDirStack, windSpeedStack, climateSuitabilityMaps,
                          thresholdAttackTreesMinDetectable,
                          colNameForPrediction, growDataset,
                          growthData, HaPerPixel, .runName, maxDistance,
-                         dispersalKernel, thresholdPineProportion, likelihoodCells,
-                         maxYearsHostAttacked, dig,
+                         dispersalKernel, thresholdPineProportion, likelihoodCells, dig,
                          outputPath, currentModule, objFunInner) {
   DEout <- readRDS(file)
   maDTOrig <- copy(massAttacksDT)
@@ -1997,13 +2019,11 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
   currentYear <- currentYearCh  |> as.integer()
   yrsToRm <- data.table(yrToRmPine = seq(earliestYear, currentYear))
   set(yrsToRm, NULL, "yrToRmPineCh", sapply(yrsToRm$yrToRmPine, grep, x = allNams, value = TRUE))
-  propPineStart <- values(propPineRas, mat = FALSE) # the host each pixel starts with
   for (row in seq(NROW(yrsToRm)))  {
     colsToKeep <- c("pixel", colNameForPrediction) # in massAttacksDT, it is singular -- pixel
     ## one observed year per pass (every pass used to remove all the years again)
     predNoZeros <- maDTOrig[layerName %in% yrsToRm$yrToRmPineCh[row], ..colsToKeep] # |> setNames(c(pixelName, attackedTreesName))
-    pinePropDecrease(stemsPerHaAvg, propPineRas, predNoZeros, attackedTreesName,
-                     propPineStart, maxYearsHostAttacked)
+    pinePropDecrease(hostPerHa, propPineRas, predNoZeros, attackedTreesName)
     # TODO remove the pines from both the propPineRas and maDTOrig
     propPineRas[predNoZeros[[pixelName]]] <- predNoZeros[[pinePropNewName]]
   }
@@ -2083,8 +2103,7 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
     numBeetlesLostToDispersal <- sum(predNoZeros[[attackedTreesName]])
 
     # Remove pine trees i.e., they are dead
-    predNoZeros <- pinePropDecrease(stemsPerHaAvg, propPineRas, predNoZeros, attackedTreesName,
-                                    propPineStart, maxYearsHostAttacked)
+    predNoZeros <- pinePropDecrease(hostPerHa, propPineRas, predNoZeros, attackedTreesName)
     propPineRas[predNoZeros[[pixelName]]] <- predNoZeros[[pinePropNewName]]
 
     dt[[t1Nam]] <- pred
@@ -2146,19 +2165,37 @@ setupParFun <- function(coresList) {
 }
 
 
-pinePropDecrease <- function(stemsPerHaAvg, propPineRas, predNoZeros, attackedTreesName,
-                             propPineStart, maxYearsHostAttacked = 5) {
+## The attacks a hectare of full pine absorbs before its host is gone, in the attack data's units.
+## Kevan's counts are about 0.5% of the stems (median ~20,000 pine per 500 m pixel), so stems cannot be the
+## host: a pixel would take centuries to empty. From the observed runs of consecutive attacked years lasting
+## `years` (not still running in the last year): median of total attacks / pine share, per hectare.
+hostAttacksPerHa <- function(massAttacksDT, propPineRas, years = c(5, 6), colNameForPrediction = "ATKTREES") {
+  d <- massAttacksDT[, .(pixel, year = as.integer(gsub("[^0-9]", "", layerName)), atk = get(colNameForPrediction))]
+  d <- d[atk > 0]
+  setorderv(d, c("pixel", "year"))
+  d[, run := cumsum(c(1L, diff(year) != 1L)), by = pixel]
+  runs <- d[, .(len = .N, cum = sum(atk), last = max(year)), by = .(pixel, run)]
+  runs <- runs[len %in% years & last < max(d$year)]
+  prop <- values(propPineRas, mat = FALSE)[runs$pixel]
+  ok <- is.finite(prop) & prop > 0
+  if (!any(ok)) stop("hostAttacksPerHa(): no observed run of ", paste(years, collapse = " or "), " attacked years")
+  out <- stats::median(runs$cum[ok] / prop[ok]) / (prod(res(propPineRas)) / 100^2)
+  message("Host for depletion: ", signif(out, 3), " attacks per ha of full pine (from ", sum(ok),
+          " runs of ", paste(years, collapse = " or "), " attacked years)")
+  out
+}
+
+## `hostPerHa`: the attacks a hectare of full pine absorbs before its host is gone, in the attack data's
+## units (see hostAttacksPerHa()), not stems
+pinePropDecrease <- function(hostPerHa, propPineRas, predNoZeros, attackedTreesName) {
   nptn <- "numPineTreesNew"
   npt <- "numPineTrees"
-  MAXTREES <- stemsPerHaAvg * prod(res(propPineRas)) / 100^2 ## TODO: round this?
+  MAXTREES <- hostPerHa * prod(res(propPineRas)) / 100^2
   pix <- predNoZeros[[pixelName]]
   numPineTrees <- values(propPineRas, mat = FALSE)[pix] * MAXTREES
   set(predNoZeros, NULL, npt, numPineTrees)
   set(predNoZeros, NULL, attackedTreesName, pmin(predNoZeros[[npt]], predNoZeros[[attackedTreesName]]))
-  ## an attacked pixel loses at least 1/maxYearsHostAttacked of its starting host each year, so after that
-  ## many attacked years it has none (it then drops out of the cells that can be attacked)
-  lost <- pmax(predNoZeros[[attackedTreesName]], propPineStart[pix] * MAXTREES / maxYearsHostAttacked)
-  left <- predNoZeros[[npt]] - lost
+  left <- predNoZeros[[npt]] - predNoZeros[[attackedTreesName]]
   left[left < 1e-6 * MAXTREES] <- 0 # no rounding remainder left as host
   set(predNoZeros, NULL, nptn, left)
   set(predNoZeros, NULL, pinePropNewName, predNoZeros[[nptn]] / MAXTREES)

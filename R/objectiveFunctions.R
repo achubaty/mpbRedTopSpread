@@ -139,9 +139,9 @@ objFunInner <- function(
   expectedNum <- out$val # * 1125 * prod(res(massAttackRasStart))/1e4
 
   # Rescale -- we are interested in the distribution, not the absolute values -- maybe?: TODO
-  p_rescaler <- if (identical(likelihoodCells, "allPine")) {
-    10^p[[length(p)]] # fitted: p_log10Rescaler, the last parameter
-  } else if (mode == "fit") sum(ATKTREESNextYear)/totalPropaguleNumber else 18
+  ## "allPine": the post-growth dispersers are distributed by each cell's share, and no more (no multiplier)
+  p_rescaler <- if (identical(likelihoodCells, "allPine")) 1 else
+    if (mode == "fit") sum(ATKTREESNextYear)/totalPropaguleNumber else 18
 
   # p_rescaler <- sum(ATKTREESNextYear)/sum(expectedNum)
   # p_rescaler <- p["p_rescaler"]
