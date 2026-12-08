@@ -97,6 +97,10 @@ defineModule(sim, list(
                           "median of (total attacks / pine share) over the observed runs of that many years.")),
     defineParameter("windowsToFit", "character", NA_character_, NA, NA,
                     "Training windows to fit, e.g. 'X2009_X2010'; NA fits them all."),
+    defineParameter("omitTransitions", "character", NA_character_, NA, NA,
+                    paste("Year-to-year transitions whose cause is not in the data, e.g. 'X2008_X2009' (immigration",
+                          "from outside the study area). Training windows that contain one are neither fitted nor",
+                          "forecast.")),
     defineParameter("type", "character", "DEoptim", NA, NA,
                     paste("One of several modes of running this module:",
                           "'DEoptim', 'optim', 'runOnce', 'validate', 'predict' or 'nofit'.")),
@@ -348,14 +352,13 @@ dispersalFit <- function(sim) {
 
   RNGkind("L'Ecuyer-CMRG")
   coresList <- Par$coresListForFitting
+  if (!all(is.na(Par$windowsToFit)))
+    allYears <- allYears[paste0(t0, "_", tEnd) %in% Par$windowsToFit]
+  ## each element of coresListForFitting fits its share of the windows, all elements at once (forked)
   coresForDF <- rep(names(coresList), length.out = NROW(allYears))
   allYears[, coresId := coresForDF]
 
-  if (!all(is.na(Par$windowsToFit)))
-    allYears <- allYears[paste0(t0, "_", tEnd) %in% Par$windowsToFit]
-
   parFun <- setupParFun(coresList)
-  parFun <- mapply
 
   dig <- CacheDigest(list(sim$windDirStack, sim$propPineRas,
                           sim$windSpeedStack, sim$rasterToMatch,
@@ -398,7 +401,9 @@ dispersalFit <- function(sim) {
                               end <- tail(keepLayers, 1)
                               doing <- paste0(start, " to ", end)
                               print(paste0("Starting ", doing))
-                              params <- P(sim)
+                              ## only the model's parameters: which hosts or windows run does not change a fit's Cache key
+                              params <- P(sim)[setdiff(names(P(sim)), c("coresListForFitting", "coresForPrediction",
+                                                                        "windowsToFit", "omitTransitions"))]
                               params$type <- "fit"
                               for (i in 1:2) {
                                 df <- dispersalFitIndiv(quotedSpread = quotedSpread,
@@ -712,6 +717,10 @@ Init <- function(sim) {
     ForecastHorizons = c(1, 2, 5, 10),
     AllAvailableHistory = TRUE) |> as.data.table()
   sim$validationExperiment <- sim$validationExperiment[StartTrainingYear != EndTrainingYear]
+  for (tr in na.omit(P(sim)$omitTransitions)) {
+    yrs <- as.integer(regmatches(tr, gregexpr("[0-9]{4}", tr))[[1]])
+    sim$validationExperiment <- sim$validationExperiment[!(StartTrainingYear <= yrs[1] & EndTrainingYear >= yrs[2])]
+  }
   set(sim$validationExperiment, NULL, "startEndConcatenate",
       paste0(sim$validationExperiment$StartTrainingYear, "_", sim$validationExperiment$EndTrainingYear))
   # sim$validationExperiment[, , by = "startEndConcatenate"]
