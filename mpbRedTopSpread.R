@@ -473,6 +473,11 @@ dispersalFit <- function(sim) {
     rr <- sapply(ll, function(x) any(x == 0))
     rr[rr]
   }
+  ## mcmapply returns a forked group's error as a try-error string; stop with it rather than fail on it below
+  failed <- vapply(fitdataRanges, inherits, logical(1), "try-error")
+  if (any(failed))
+    stop("Fitting failed in coresListForFitting group(s) ", paste(names(allYearsList)[failed], collapse = ", "), ":\n",
+         paste(unlist(fitdataRanges[failed]), collapse = "\n"))
   dispDist <- lapply(fitdataRanges, function(df) df[[length(df)]]$optim$bestmem[1]) |> do.call(args = _, c)
   try(hist(dispDist)) # will fail if figure window is too small in Rstudio
 
