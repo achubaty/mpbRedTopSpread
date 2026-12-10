@@ -900,7 +900,7 @@ Validate <- function(sim) {
                      .cacheExtra = digs,
                      .functionName = paste("predictInner", StartTrainingYear, EndTrainingYear, PredictedYear, sep = "_"))
              # }
-           })
+           }, SIMPLIFY = FALSE) # each element is a list of per-year tables; simplifying drops that level when all have one year
   names(outs) <- veShort$file
 
   res <- rbindlist(lapply(outs, rbindlist, idcol = "predictYear"), idcol = "file")
