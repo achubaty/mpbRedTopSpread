@@ -6,7 +6,7 @@ objFun <- function(p, propPineRas,
                    omitPastPines, # p_sdDist,
                    dispersalKernel,
                    maxDistance, windDirStack, windSpeedStack,
-                   likelihoodCells, toCellsForFit, HaPerPixel, objFunInner) {
+                   likelihoodCells, toCellsForFit, HaPerPixel, growDataset, growthData, objFunInner) {
 
   # DEoptim, when used across a network, inefficiently moves large objects every time
   #   it calls makes an objFun call. Better to move the objects to each node's disk,
@@ -35,6 +35,10 @@ objFun <- function(p, propPineRas,
     toCellsForFit <- get("toCellsForFit", envir = .GlobalEnv)
   if (missing(HaPerPixel))
     HaPerPixel <- get("HaPerPixel", envir = .GlobalEnv)
+  if (missing(growDataset))
+    growDataset <- get("growDataset", envir = .GlobalEnv)
+  if (missing(growthData))
+    growthData <- get("growthData", envir = .GlobalEnv)
 
   allYears <- names(massAttacksStack)
   years <- data.frame(
@@ -66,6 +70,8 @@ objFun <- function(p, propPineRas,
     dispersalKernel = dispersalKernel,
     likelihoodCells = likelihoodCells,
     HaPerPixel = HaPerPixel,
+    growDataset = growDataset,
+    growthData = growthData,
     objFunInner # the function
   )
 
@@ -87,7 +93,9 @@ objFunInner <- function(
   omitPastPines,
   mode = c("fit", "predict"),
   likelihoodCells = "attacked",
-  HaPerPixel = NULL # non-NULL: the growth is fitted (dataset = "Ricker"), so regrow from p
+  HaPerPixel = NULL, # non-NULL: the growth is fitted ("Ricker", "Boone2011fit"), so regrow from p
+  growDataset = "Ricker",
+  growthData = NULL
 ) {
 
   mode <- mode[1]
@@ -97,7 +105,7 @@ objFunInner <- function(
 
   massAttacksDTThisYr <- massAttacksDT[layerName %in% t0LayerNam]
   if (!is.null(HaPerPixel))
-    massAttacksDTThisYr <- grow(massAttacksDTThisYr, "Ricker", HaPerPixel, NULL, p)
+    massAttacksDTThisYr <- grow(massAttacksDTThisYr, growDataset, HaPerPixel, growthData, p)
   # rasterTemplate <- rast(massAttacksStack[[t0]])
   massAttackRasStart <- rasterTemplate
   massAttackRasStart[massAttacksDTThisYr$pixel] <- massAttacksDTThisYr$greenTreesYr_t # note green trees

@@ -45,7 +45,9 @@ defineModule(sim, list(
                     paste0("Which dataset to use for stand dynamic model fitting.",
                     " One of 'Boone2011' (default), 'Berryman1979_fit', or 'Berryman1979_forced'; or 'Ricker', a",
                     " growth curve fitted with the dispersal kernel: log(R) = p_growthR0 + p_growthClimate * CLIMATE",
-                    " - (dispersers per ha) / p_growthK.")),
+                    " - (dispersers per ha) / p_growthK; or 'Boone2011fit', the 'Boone2011' curve calibrated with",
+                    " the kernel: its density is 10^p_booneLog10Scale * (dispersers per ha), and p_booneShift is added",
+                    " to its log(R).")),
     defineParameter("growthInterval", "numeric", 1, NA, NA, "This describes the interval time between growth events"),
     # defineParameter("p_advectionDir", "numeric", 90, 0, 359.9999,
     #                 "The direction of the spread bias, in degrees from north"),
@@ -410,6 +412,7 @@ dispersalFit <- function(sim) {
                                                         propPineRas = sim$propPineRas, studyArea = sim$studyArea,
                                                         massAttacksDT = sim$massAttacksDT[layerName %in% keepLayers],
                                                         massAttacksStack = sim$massAttacksStack[[keepLayers]],
+                                                        growthData = mod$growthData,
                                                         maxDistance = P(sim)$maxDistance,
                                                         params = params,
                                                         windDirStack = sim$windDirStack[[keepLayersClimate]],
@@ -703,7 +706,8 @@ Init <- function(sim) {
                stringsAsFactors = TRUE
              )
            },
-           "Boone2011" = {
+           "Boone2011" = ,
+           "Boone2011fit" = {
              data <- read.csv(file.path(dataPath(sim), "BooneCurveData2.csv"))
              data$Site <- c(rep("A", 6), rep("B", 6), rep("D", 5), rep("E", 4), rep("F", 4), rep("G", 3))
              data$Year <- c(2000:2005, 2000:2005, 2001:2005, 2002:2005, 2002:2005, 2003:2005)
@@ -1327,7 +1331,7 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
                          params, #currentTime, bgSettlingProp,
                          type, reqdPkgs,
                          windDirStack, windSpeedStack, dispersalKernel, paths, figurePath,
-                         cores, .runName) {
+                         cores, .runName, growthData = NULL) {
 
   if (isTRUE(any(is.na(cores)))) cores <- NULL
   # Make sure propPineRas is indeed a proportion
@@ -1384,7 +1388,14 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
     lower <- c(lower, -3, -5, 0.05)
     upper <- c(upper, 4, 5, 50)
     HaPerPixel <- prod(terra::res(massAttacksStack)) / 1e4
+  } else if (identical(params$dataset, "Boone2011fit")) {
+    ## appended after the kernel's parameters: booneFitGrowth() takes the last 2
+    p <- c(p, p_booneLog10Scale = 0, p_booneShift = 0)
+    lower <- c(lower, -1, -2)
+    upper <- c(upper, 3, 2)
+    HaPerPixel <- prod(terra::res(massAttacksStack)) / 1e4
   }
+  growDataset <- params$dataset
   likelihoodCells <- params$likelihoodCells
   toCellsForFit <- NULL
   if (identical(likelihoodCells, "allPine")) {
@@ -1596,10 +1607,11 @@ grow <- function(massAttacksDT, dataset, HaPerPixel, growthData, p = NULL) {#, y
     massAttacksDT$ATKTREES - massAttacksDT$CONTROLLED else massAttacksDT$ATKTREES
   massAttacksDT[, greenTreesYr_t := 0]
   has <- dispersers > 0
-  if (identical(dataset, "Ricker")) {
+  if (dataset %in% c("Ricker", "Boone2011fit")) {
     ## fitted with the kernel: unknown until p is
-    if (is.null(p)) massAttacksDT[, greenTreesYr_t := NA_real_] else
-      massAttacksDT[has, greenTreesYr_t := rickerGrowth(dispersers[has], CLIMATE, HaPerPixel, p)]
+    if (is.null(p)) massAttacksDT[, greenTreesYr_t := NA_real_] else if (identical(dataset, "Ricker"))
+      massAttacksDT[has, greenTreesYr_t := rickerGrowth(dispersers[has], CLIMATE, HaPerPixel, p)] else
+      massAttacksDT[has, greenTreesYr_t := booneFitGrowth(dispersers[has], CLIMATE, HaPerPixel, growthData, p)]
   } else {
     massAttacksDT[has, greenTreesYr_t := xt(dispersers[has], CLIMATE, dataset,
                                             HaPerPixel, growthData)]
@@ -1614,6 +1626,15 @@ grow <- function(massAttacksDT, dataset, HaPerPixel, growthData, p = NULL) {#, y
 rickerGrowth <- function(dispersers, climate, HaPerPixel, p) {
   gp <- tail(as.vector(p), 3)
   dispersers * exp(gp[1] + gp[2] * climate - dispersers / HaPerPixel / gp[3])
+}
+
+#' Calibrated Boone (2011) growth: the 'Boone2011' curve of mpbutils::xt(), on a fitted density scale and shifted
+#' @param p The fitted parameters; the last 2 are p_booneLog10Scale (the curve's trees/ha = 10^it * the data's)
+#'   and p_booneShift (added to log(R)). With both 0 this is xt(dispersers, climate, "Boone2011", HaPerPixel, growthData).
+booneFitGrowth <- function(dispersers, climate, HaPerPixel, growthData, p) {
+  gp <- tail(as.vector(p), 2)
+  N <- 10^gp[1] * dispersers / HaPerPixel
+  dispersers * exp(mpbutils::growthFunction(log(N), climate, "Boone2011", growthData) + gp[2])
 }
 
 hist.DEoptim <- function(DEobj, paramNames) {
