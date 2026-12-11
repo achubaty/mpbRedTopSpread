@@ -7,7 +7,7 @@ objFun <- function(p, propPineRas,
                    dispersalKernel,
                    maxDistance, windDirStack, windSpeedStack,
                    likelihoodCells, toCellsForFit, HaPerPixel, growDataset, growthData, objFunInner,
-                   hostCumDT, hostIdx, hostHaPerPixel) {
+                   hostCumDT, pIdx, hostHaPerPixel) {
 
   # DEoptim, when used across a network, inefficiently moves large objects every time
   #   it calls makes an objFun call. Better to move the objects to each node's disk,
@@ -42,11 +42,12 @@ objFun <- function(p, propPineRas,
     growthData <- get("growthData", envir = .GlobalEnv)
   if (missing(hostCumDT))
     hostCumDT <- get0("hostCumDT", envir = .GlobalEnv)
-  if (missing(hostIdx))
-    hostIdx <- get0("hostIdx", envir = .GlobalEnv)
+  if (missing(pIdx))
+    pIdx <- get0("pIdx", envir = .GlobalEnv)
   if (missing(hostHaPerPixel))
     hostHaPerPixel <- get0("hostHaPerPixel", envir = .GlobalEnv)
 
+  p[1] <- 10^p[1] # DEoptim searches log10(mean distance); see dispersalFitIndiv
   allYears <- names(massAttacksStack)
   years <- data.frame(
     t0 = allYears[-length(allYears)],
@@ -79,7 +80,7 @@ objFun <- function(p, propPineRas,
     HaPerPixel = HaPerPixel,
     growDataset = growDataset,
     growthData = growthData,
-    hostCumDT = hostCumDT, hostIdx = hostIdx, hostHaPerPixel = hostHaPerPixel,
+    hostCumDT = hostCumDT, pIdx = pIdx, hostHaPerPixel = hostHaPerPixel,
     objFunInner # the function
   )
 
@@ -104,7 +105,7 @@ objFunInner <- function(
   HaPerPixel = NULL, # non-NULL: the growth is fitted ("Ricker", "Boone2011fit"), so regrow from p
   growDataset = "Ricker",
   growthData = NULL,
-  hostCumDT = NULL, hostIdx = NULL, hostHaPerPixel = NULL # hostDepletion = "fit"
+  hostCumDT = NULL, pIdx = NULL, hostHaPerPixel = NULL # pIdx: paramIndex(); hostCumDT: hostDepletion = "fit"
 ) {
 
   mode <- mode[1]
@@ -143,7 +144,7 @@ objFunInner <- function(
     ## the host left at t0: each cell's pine less its observed attacks so far, at the fitted host per ha
     cum <- hostCumDT[layerName == t0]
     pine <- terra::values(dots$propPineRas, mat = FALSE)
-    pine[cum$pixel] <- pmax(0, pine[cum$pixel] - cum$cum / (10^p[[hostIdx]] * hostHaPerPixel))
+    pine[cum$pixel] <- pmax(0, pine[cum$pixel] - cum$cum / (10^p[[pIdx$host]] * hostHaPerPixel))
     dots$propPineRas <- terra::setValues(terra::rast(dots$propPineRas), pine)
   }
   ll <- list2env(dots)
@@ -182,7 +183,8 @@ objFunInner <- function(
 
   # likelihood
   if (identical(mode, "fit")) {
-    lll <- dnbinom(round(ATKTREESNextYear), mu = expectedNum*p_rescaler, size = 0.2, log = TRUE)
+    nbSize <- if (is.null(pIdx$nbSize)) 0.2 else 10^p[[pIdx$nbSize]]
+    lll <- dnbinom(round(ATKTREESNextYear), mu = expectedNum*p_rescaler, size = nbSize, log = TRUE)
     theInfs <- is.infinite(lll)
     if (any(theInfs)) {
       if (all(theInfs)) {

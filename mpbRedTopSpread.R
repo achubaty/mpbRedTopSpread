@@ -60,8 +60,9 @@ defineModule(sim, list(
                           "is available to be attacked during predict mode.")),
     defineParameter("minAgeForMPB", "numeric", 40, NA, NA,
                     "The minimum age of tree that a MPB will attack a tree during epidemic phase."),
-    defineParameter("maxDistance", "numeric", 5.4e5, NA, NA,
-                    "The maximum distance to allow for pair-wise from-to dispersal pairs."),
+    defineParameter("maxDistance", "numeric", 1e5, NA, NA,
+                    paste("The maximum distance (m) of a source-target dispersal pair, and the upper bound of the fitted",
+                          "mean distance. Arrivals from further away are left to immigration. Was 540 km (2025).")),
     defineParameter("quotedSpread", c("language"), NULL, NA, NA,
                     paste("A spread function that is contained within a `quote()`.",
                           "If left at NULL or NA, it will use the module version.")),
@@ -103,6 +104,16 @@ defineModule(sim, list(
                           "fit removes each cell's observed attacks up to a transition's first year from its pine",
                           "before dispersing, and prediction uses the fitted value. The upper bound means no",
                           "depletion within the data's span.")),
+    defineParameter("fitNBsize", "logical", FALSE, NA, NA,
+                    paste("TRUE: fit the negative binomial size (p_log10NBsize) with the kernel; FALSE: size 0.2.")),
+    defineParameter("stayHome", "logical", FALSE, NA, NA,
+                    paste("TRUE: fit the share of a cell's dispersers that stay in it (p_stayHome, 0 to 1), the rest",
+                          "spread by the kernel. likelihoodCells = 'allPine' only.")),
+    defineParameter("itermax", "numeric", 1000, 1, NA,
+                    "The most DEoptim generations per fit; deoptimConvergence usually stops it sooner."),
+    defineParameter("deoptimConvergence", "list", list(window = 100, minGenerations = 150), NA, NA,
+                    paste("Early stop for each fit, as clusters::DEoptimIterative's `convergence`: stop when the",
+                          "population median has not improved over `window` generations, after `minGenerations`.")),
     defineParameter("windowsToFit", "character", NA_character_, NA, NA,
                     "Training windows to fit, e.g. 'X2009_X2010'; NA fits them all."),
     defineParameter("omitTransitions", "character", NA_character_, NA, NA,
@@ -890,6 +901,7 @@ Validate <- function(sim) {
                           massAttacksDT = sim$massAttacksDT, massAttacksStack = sim$massAttacksStack,
                           quotedSpread = quotedSpread, # windStacksDig = windStacksDig,
                           hostPerHa = hostPerHa,
+                          pIdx = paramIndex(Par$dispersalKernel, Par),
                           windDirStack = sim$windDirStack, windSpeedStack = sim$windSpeedStack,
                           propPineRas = sim$propPineRas, climateSuitabilityMaps = sim$climateSuitabilityMaps,
                           thresholdAttackTreesMinDetectable = sim$thresholdAttackTreesMinDetectable,
@@ -1356,32 +1368,34 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
   omitPastPines <- FALSE # was TRUE ... but maybe bad because there are many that have multiple years
   kern <- substr(tolower(dispersalKernel), start = 1, stop = 6)
   ll <- list()
-  upper_meanDist <- maxDistance
+  ## the mean distance is fitted as log10(m): DE then searches 250 m to maxDistance evenly in ratio
+  lower_meanDist <- log10(250)
+  upper_meanDist <- log10(maxDistance)
   upper_advectionMag <- 2 # 2011, 2012, 2016 are all high
   lower_advectionMag <- 0.000001
   upper_sdDist <- 30
   pars <- switch(kern,
                  weibul = {
                    ll$p <- do.call(c, params[c("p_meanDist", "p_advectionMag", "p_sdDist")])
-                   ll$lower <- c(250,  lower_advectionMag,  0.01)
+                   ll$lower <- c(lower_meanDist,  lower_advectionMag,  0.01)
                    ll$upper <- c(upper_meanDist, upper_advectionMag, upper_sdDist) # changed Feb 21, 2025 Eliot: was 105000, 2000, 3.5
                    ll
                  },
                  genera = {
                    ll$p <- do.call(c, params[c("p_meanDist", "p_advectionMag", "p_sdDist", "p_nu")])#, "p_advectionDir")])
-                   ll$lower <- c(250,  lower_advectionMag,  0.3, 0.5)
+                   ll$lower <- c(lower_meanDist,  lower_advectionMag,  0.3, 0.5)
                    ll$upper <- c(upper_meanDist, upper_advectionMag, upper_sdDist, 10)
                    ll
                  },
                  expone = {
                    ll$p <- do.call(c, params[c("p_meanDist", "p_advectionMag")])
-                   ll$lower <- c(250,  lower_advectionMag)
+                   ll$lower <- c(lower_meanDist,  lower_advectionMag)
                    ll$upper <- c(upper_meanDist, upper_advectionMag)
                    ll
                  },
                  twodt = {
                    ll$p <- do.call(c, params[c("p_meanDist", "p_advectionMag", "p_sdDist")])
-                   ll$lower <- c(250,  0.1,  0.01)
+                   ll$lower <- c(lower_meanDist,  0.1,  0.01)
                    ll$upper <- c(upper_meanDist, upper_advectionMag, upper_sdDist)
                    ll
                  },
@@ -1390,13 +1404,20 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
   p <- pars$p
   lower <- pars$lower
   upper <- pars$upper
-  hostIdx <- NULL
-  if (!is.null(hostCumDT)) {
-    ## after the kernel's parameters, before the growth's (which are taken from the end)
-    hostIdx <- length(p) + 1L
-    p <- c(p, p_log10HostPerHa = 2)
-    lower <- c(lower, -1); upper <- c(upper, 4)
+  p[1] <- log10(p[1])
+  ## after the kernel's parameters, before the growth's (which are taken from the end); see paramIndex()
+  pIdx <- paramIndex(dispersalKernel, params)
+  if (!is.null(pIdx$host)) {
+    p <- c(p, p_log10HostPerHa = 2); lower <- c(lower, -1); upper <- c(upper, 4)
   }
+  if (!is.null(pIdx$nbSize)) {
+    p <- c(p, p_log10NBsize = -0.7); lower <- c(lower, -3); upper <- c(upper, 2)
+  }
+  if (!is.null(pIdx$stayHome)) {
+    if (!identical(params$likelihoodCells, "allPine")) stop("stayHome needs likelihoodCells = 'allPine'")
+    p <- c(p, p_stayHome = 0.5); lower <- c(lower, 0); upper <- c(upper, 1)
+  }
+  stopifnot(length(p) == pIdx$nKernelAndExtra)
   HaPerPixel <- NULL # objFunInner regrows each source year from p only when the growth is fitted
   if (identical(params$dataset, "Ricker")) {
     ## appended after the kernel's parameters: rickerGrowth() takes the last 3
@@ -1465,7 +1486,7 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
       #reqdPkgs))
       # browser() # do a dryRun of final DEOptim
       control <- clusterSetup(messagePrefix = .runName,
-                              strategy = 3, itermax = 100, cores = cores, # logPath = file.path(dataPath(sim)),
+                              strategy = 3, itermax = params$itermax, cores = cores, # logPath = file.path(dataPath(sim)),
                               libPath = libPaths[1],
                               logPath = file.path(paths$outputPath, "log"),
                               objsNeeded = objsToExport,
@@ -1523,7 +1544,8 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
                                               figurePath = figurePath, cachePath = paths$cachePath,
                                               ## objFun is a summed -log-likelihood: real values pass 1e6 at 250 m;
                                               ## it refuses with Inf (PredictiveEcology/clusters#75)
-                                              failValue = Inf)
+                                              failValue = Inf,
+                                              convergence = params$deoptimConvergence)
       }
   }
   return(DEout)
@@ -1543,7 +1565,7 @@ distanceFunction <- function(dist, # angle,
                              landscape, fromCell, toCells, fromXY, toXYs, # nextYrVec,
                              propPineRas, p_advectionMag, windDir, p_meanDist, p_sdDist,
                              dispersalKernel, # maxDistance,
-                             windSpeed, p_nu = NULL, perCellShare = FALSE, cellArea = NULL) {
+                             windSpeed, p_nu = NULL, perCellShare = FALSE, cellArea = NULL, p_stayHome = 0) {
 
   if (p_advectionMag > 0) {
     # fromAndToXY <- xyFromCell(propPineRas, c(fromCell, toCells))
@@ -1590,6 +1612,11 @@ distanceFunction <- function(dist, # angle,
     own <- dist < R
     prob[!own] <- prob[!own] / (2 * pi * dist[!own]) * A
     if (any(own)) prob[own] <- kernelCdf(R, p_meanDist, p_sdDist, dispersalKernel, p_nu = p_nu)
+    ## stayHome: a share p_stayHome of the dispersers stays in the source cell; the rest follow the kernel
+    ## (the source cell itself: `own` is judged after advection, which can bring a neighbour within R)
+    if (p_stayHome > 0) prob <- (1 - p_stayHome) * prob + p_stayHome * (toCells == fromCell)
+  } else if (p_stayHome > 0) {
+    stop("p_stayHome needs perCellShare (likelihoodCells = 'allPine')")
   }
 
   ll <- landscape[fromCell] # THIS BRINGS THE NUMBER OF SOURCE RED TREES INTO THE DISTANCE CALCULATION
@@ -2073,7 +2100,7 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
                          StartTrainingYear, layerName, endLabel, startLabel,
                          massAttacksDT, propPineRas,
                          massAttacksStack, quotedSpread, # windStacksDig,
-                         hostPerHa,
+                         hostPerHa, pIdx,
                          windDirStack, windSpeedStack, climateSuitabilityMaps,
                          thresholdAttackTreesMinDetectable,
                          colNameForPrediction, growDataset,
@@ -2087,8 +2114,10 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
 
   DEout <- unlist(DEout, recursive = FALSE)
   p <- tail(DEout, 1)$member$bestmemit
+  ## fits since 2026-12-11 search log10(mean distance); their bounds say so (log10 of 250 m is 2.4)
+  if (tail(DEout, 1)$member$upper[1] < 10) p[1] <- 10^p[1]
   if (is.null(hostPerHa)) { # hostDepletion = "fit"
-    hostPerHa <- 10^p[[kernelParamCount(dispersalKernel) + 1L]]
+    hostPerHa <- 10^p[[pIdx$host]]
     message("Host for depletion (fitted): ", signif(hostPerHa, 3), " attacks per ha of full pine")
   }
 
@@ -2190,7 +2219,7 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
       maxDistance = maxDistance,
       # objFunValOnFail = 1e3,
       omitPastPines = omitPastPines,
-      mode = "predict", likelihoodCells = likelihoodCells
+      mode = "predict", likelihoodCells = likelihoodCells, pIdx = pIdx
     ) |> Cache(useCache = identical(py, 1L),
                omitArgs = c("quotedSpread", "propPineRas", "windDirStack", "windSpeedStack", "rasTemplate"),
                .cacheExtra = digs, verbose = 0)
@@ -2281,6 +2310,18 @@ hostCumAttacks <- function(massAttacksDT, colNameForPrediction = "ATKTREES") {
   d <- d[, .(atk = sum(atk)), by = .(pixel, yr)]
   rbindlist(lapply(seq_len(NROW(lays)), function(i)
     d[yr <= lays$yr[i], .(cum = sum(atk)), by = pixel][, layerName := lays$layerName[i]]))
+}
+
+## Where the optional fitted parameters sit in p: after the kernel's, in this order, before the growth's.
+## The fit and prediction both use this, so they agree.
+paramIndex <- function(dispersalKernel, params) {
+  i <- kernelParamCount(dispersalKernel)
+  out <- list()
+  if (identical(params$hostDepletion, "fit")) out$host <- (i <- i + 1L)
+  if (isTRUE(params$fitNBsize)) out$nbSize <- (i <- i + 1L)
+  if (isTRUE(params$stayHome)) out$stayHome <- (i <- i + 1L)
+  out$nKernelAndExtra <- i
+  out
 }
 
 ## The number of kernel parameters, which come first in p (see dispersalFitIndiv)

@@ -184,6 +184,8 @@ argsSetup <- function(to, from, toCells, fromCell, distanceFunction,
                                maxDistance),
     ## objFunInner's likelihoodCells, seen from the quotedSpread being evaluated
     perCellShare = identical(get0("likelihoodCells", envir = parent.frame(), ifnotfound = "attacked"), "allPine"),
+    ## objFunInner's pIdx (paramIndex()): the stay-home share, when fitted
+    p_stayHome = {pIdx <- get0("pIdx", envir = parent.frame()); if (is.null(pIdx$stayHome)) 0 else p[[pIdx$stayHome]]},
     cellArea = prod(terra::res(landscape)))
 }
 
