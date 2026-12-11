@@ -97,6 +97,12 @@ defineModule(sim, list(
                     paste("Prediction removes attacked trees from a pixel's host. The host, in the attack data's",
                           "units, is calibrated so a pixel attacked this many years in a row has none left: the",
                           "median of (total attacks / pine share) over the observed runs of that many years.")),
+    defineParameter("hostDepletion", "character", "fixed", NA, NA,
+                    paste("'fixed': the host per ha comes from yearsToExhaustHost. 'fit': it is fitted with the",
+                          "kernel (p_log10HostPerHa, attacks per ha of full pine in the attack data's units): the",
+                          "fit removes each cell's observed attacks up to a transition's first year from its pine",
+                          "before dispersing, and prediction uses the fitted value. The upper bound means no",
+                          "depletion within the data's span.")),
     defineParameter("windowsToFit", "character", NA_character_, NA, NA,
                     "Training windows to fit, e.g. 'X2009_X2010'; NA fits them all."),
     defineParameter("omitTransitions", "character", NA_character_, NA, NA,
@@ -413,6 +419,8 @@ dispersalFit <- function(sim) {
                                                         massAttacksDT = sim$massAttacksDT[layerName %in% keepLayers],
                                                         massAttacksStack = sim$massAttacksStack[[keepLayers]],
                                                         growthData = mod$growthData,
+                                                        hostCumDT = if (identical(Par$hostDepletion, "fit"))
+                                                          hostCumAttacks(sim$massAttacksDT, Par$colNameForPrediction),
                                                         maxDistance = P(sim)$maxDistance,
                                                         params = params,
                                                         windDirStack = sim$windDirStack[[keepLayersClimate]],
@@ -429,7 +437,7 @@ dispersalFit <- function(sim) {
                                                         reqdPkgs = reqdPkgs(module = currentModule(sim),
                                                                             modulePath = modulePath(sim))[[currentModule(sim)]]
                                 ) |> Cache(.cacheExtra = list(keepLayers, dig),
-                                           omitArgs = c("rasterToMatch", "propPinRas", "massAttacksDT",
+                                           omitArgs = c("rasterToMatch", "propPinRas", "massAttacksDT", "hostCumDT",
                                                         "windDirStack", "windSpeedStack", "massAttacksStack",
                                                         "massAttacksDT", "cores", "paths"))
                                 stToEn <- paste0(start, "_", end)
@@ -857,8 +865,9 @@ Validate <- function(sim) {
 
   setorderv(ve, "PredictedYear", order = -1L)
   veShort <- ve[, .SD[1], by = file]
-  hostPerHa <- hostAttacksPerHa(sim$massAttacksDT, sim$propPineRas, Par$yearsToExhaustHost,
-                                colNameForPrediction = Par$colNameForPrediction)
+  hostPerHa <- if (identical(Par$hostDepletion, "fit")) NULL else # from each fit's p, in predictInner
+    hostAttacksPerHa(sim$massAttacksDT, sim$propPineRas, Par$yearsToExhaustHost,
+                     colNameForPrediction = Par$colNameForPrediction)
 
   #if () {
   ## cropTo/maskTo/projectTo, not `to` (which they abbreviate): LandR passes its rasterToMatch as `to`
@@ -1331,7 +1340,7 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
                          params, #currentTime, bgSettlingProp,
                          type, reqdPkgs,
                          windDirStack, windSpeedStack, dispersalKernel, paths, figurePath,
-                         cores, .runName, growthData = NULL) {
+                         cores, .runName, growthData = NULL, hostCumDT = NULL) {
 
   if (isTRUE(any(is.na(cores)))) cores <- NULL
   # Make sure propPineRas is indeed a proportion
@@ -1381,6 +1390,13 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
   p <- pars$p
   lower <- pars$lower
   upper <- pars$upper
+  hostIdx <- NULL
+  if (!is.null(hostCumDT)) {
+    ## after the kernel's parameters, before the growth's (which are taken from the end)
+    hostIdx <- length(p) + 1L
+    p <- c(p, p_log10HostPerHa = 2)
+    lower <- c(lower, -1); upper <- c(upper, 4)
+  }
   HaPerPixel <- NULL # objFunInner regrows each source year from p only when the growth is fitted
   if (identical(params$dataset, "Ricker")) {
     ## appended after the kernel's parameters: rickerGrowth() takes the last 3
@@ -1396,6 +1412,7 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
     HaPerPixel <- prod(terra::res(massAttacksStack)) / 1e4
   }
   growDataset <- params$dataset
+  hostHaPerPixel <- prod(terra::res(massAttacksStack)) / 1e4
   likelihoodCells <- params$likelihoodCells
   toCellsForFit <- NULL
   if (identical(likelihoodCells, "allPine")) {
@@ -2070,6 +2087,10 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
 
   DEout <- unlist(DEout, recursive = FALSE)
   p <- tail(DEout, 1)$member$bestmemit
+  if (is.null(hostPerHa)) { # hostDepletion = "fit"
+    hostPerHa <- 10^p[[kernelParamCount(dispersalKernel) + 1L]]
+    message("Host for depletion (fitted): ", signif(hostPerHa, 3), " attacks per ha of full pine")
+  }
 
   omitPastPines <- FALSE
   objsToExportFromSim <- intersect(objsToExport, simLs)
@@ -2252,6 +2273,21 @@ setupParFun <- function(coresList) {
 ## Kevan's counts are about 0.5% of the stems (median ~20,000 pine per 500 m pixel), so stems cannot be the
 ## host: a pixel would take centuries to empty. From the observed runs of consecutive attacked years lasting
 ## `years` (not still running in the last year): median of total attacks / pine share, per hectare.
+## Each pixel's attacks summed over all years up to and including each layer, for fitting the host
+hostCumAttacks <- function(massAttacksDT, colNameForPrediction = "ATKTREES") {
+  d <- massAttacksDT[, .(pixel, layerName, atk = get(colNameForPrediction))]
+  d[, yr := as.integer(gsub("[^0-9]", "", layerName))]
+  lays <- unique(d[, .(layerName, yr)])[order(yr)]
+  d <- d[, .(atk = sum(atk)), by = .(pixel, yr)]
+  rbindlist(lapply(seq_len(NROW(lays)), function(i)
+    d[yr <= lays$yr[i], .(cum = sum(atk)), by = pixel][, layerName := lays$layerName[i]]))
+}
+
+## The number of kernel parameters, which come first in p (see dispersalFitIndiv)
+kernelParamCount <- function(dispersalKernel) {
+  switch(substr(tolower(dispersalKernel), 1, 6), weibul = 3L, genera = 4L, expone = 2L, twodt = 3L)
+}
+
 hostAttacksPerHa <- function(massAttacksDT, propPineRas, years = c(5, 6), colNameForPrediction = "ATKTREES") {
   d <- massAttacksDT[, .(pixel, year = as.integer(gsub("[^0-9]", "", layerName)), atk = get(colNameForPrediction))]
   d <- d[atk > 0]

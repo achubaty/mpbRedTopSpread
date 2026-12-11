@@ -6,7 +6,8 @@ objFun <- function(p, propPineRas,
                    omitPastPines, # p_sdDist,
                    dispersalKernel,
                    maxDistance, windDirStack, windSpeedStack,
-                   likelihoodCells, toCellsForFit, HaPerPixel, growDataset, growthData, objFunInner) {
+                   likelihoodCells, toCellsForFit, HaPerPixel, growDataset, growthData, objFunInner,
+                   hostCumDT, hostIdx, hostHaPerPixel) {
 
   # DEoptim, when used across a network, inefficiently moves large objects every time
   #   it calls makes an objFun call. Better to move the objects to each node's disk,
@@ -39,6 +40,12 @@ objFun <- function(p, propPineRas,
     growDataset <- get("growDataset", envir = .GlobalEnv)
   if (missing(growthData))
     growthData <- get("growthData", envir = .GlobalEnv)
+  if (missing(hostCumDT))
+    hostCumDT <- get0("hostCumDT", envir = .GlobalEnv)
+  if (missing(hostIdx))
+    hostIdx <- get0("hostIdx", envir = .GlobalEnv)
+  if (missing(hostHaPerPixel))
+    hostHaPerPixel <- get0("hostHaPerPixel", envir = .GlobalEnv)
 
   allYears <- names(massAttacksStack)
   years <- data.frame(
@@ -72,6 +79,7 @@ objFun <- function(p, propPineRas,
     HaPerPixel = HaPerPixel,
     growDataset = growDataset,
     growthData = growthData,
+    hostCumDT = hostCumDT, hostIdx = hostIdx, hostHaPerPixel = hostHaPerPixel,
     objFunInner # the function
   )
 
@@ -95,7 +103,8 @@ objFunInner <- function(
   likelihoodCells = "attacked",
   HaPerPixel = NULL, # non-NULL: the growth is fitted ("Ricker", "Boone2011fit"), so regrow from p
   growDataset = "Ricker",
-  growthData = NULL
+  growthData = NULL,
+  hostCumDT = NULL, hostIdx = NULL, hostHaPerPixel = NULL # hostDepletion = "fit"
 ) {
 
   mode <- mode[1]
@@ -129,7 +138,15 @@ objFunInner <- function(
 
   # this env has all the list(...), plus inherits the environment(), meaning all the objs & args above
 
-  ll <- list2env(list(...))
+  dots <- list(...)
+  if (!is.null(hostCumDT)) {
+    ## the host left at t0: each cell's pine less its observed attacks so far, at the fitted host per ha
+    cum <- hostCumDT[layerName == t0]
+    pine <- terra::values(dots$propPineRas, mat = FALSE)
+    pine[cum$pixel] <- pmax(0, pine[cum$pixel] - cum$cum / (10^p[[hostIdx]] * hostHaPerPixel))
+    dots$propPineRas <- terra::setValues(terra::rast(dots$propPineRas), pine)
+  }
+  ll <- list2env(dots)
   out <- as.data.table(eval(quotedSpread, envir = ll))#)
 
   if (omitPastPines) {
