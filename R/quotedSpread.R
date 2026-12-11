@@ -179,8 +179,32 @@ argsSetup <- function(to, from, toCells, fromCell, distanceFunction,
     windSpeed = values(windSpeedRas, mat = FALSE),
     windDir = values(windDirRas, mat = FALSE),
     p_meanDist = p[1],# rlnorm(1, log(p[[1]]), log(p[4])),#p_meanDist = rlnorm(1, log(p[[1]]), log(p[[5]])), with estimating p_advectionDir
-    maxDistance = maxDistance,
+    ## pairs beyond the kernel's reach are skipped: see kernelCutoff()
+    maxDistance = kernelCutoff(p, dispersalKernel, range(values(windSpeedRas, mat = FALSE), na.rm = TRUE),
+                               maxDistance),
     ## objFunInner's likelihoodCells, seen from the quotedSpread being evaluated
     perCellShare = identical(get0("likelihoodCells", envir = parent.frame(), ifnotfound = "attacked"), "allPine"),
     cellArea = prod(terra::res(landscape)))
+}
+
+## The distance beyond which a source contributes nothing that matters: the kernel's 1 - 1e-6 quantile q
+## (a tight quantile, because the cells at distance r grow with r: summed over cells, the tail weighs more).
+## Wind moves the target point by a*d (a = p_advectionMag * wind speed, d the distance; distanceFunction()),
+## so a pair d apart is at least d * |1 - a| apart after advection; beyond q / |1 - a| it is beyond q
+## (|1 - a| at its smallest over the sources' wind speeds).
+## Never more than `maxDistance`. Weibull and exponential only; other kernels keep `maxDistance`.
+kernelCutoff <- function(p, dispersalKernel, windSpeedRange, maxDistance, prob = 1 - 1e-6) {
+  k <- tolower(dispersalKernel)
+  q <- if (grepl("weib", k)) {
+    ss <- weibullShapeScale(p[1], p[3])
+    stats::qweibull(prob, shape = ss$shape, scale = ss$scale)
+  } else if (!grepl("twodt|generalgamma", k)) {
+    stats::qexp(prob, rate = 1 / p[1])
+  } else {
+    return(maxDistance)
+  }
+  a <- p[2] * windSpeedRange # the smallest |1 - a| over the sources' winds
+  shrink <- if (a[1] <= 1 && a[2] >= 1) 0 else min(abs(1 - a))
+  if (!is.finite(q) || shrink < q / maxDistance) return(maxDistance)
+  min(maxDistance, q / shrink)
 }
