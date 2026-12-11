@@ -22,7 +22,7 @@ defineModule(sim, list(
                   "CircStats", "data.table", "DEoptim", "EnvStats",
                   "gamlss", "ggplot2", "gt",
                   "KevanRastello/MPBforecasting@main",
-                  "PredictiveEcology/clusters@development (>= 0.0.98)",
+                  "PredictiveEcology/clusters@development (>= 0.0.99)",
                   "PredictiveEcology/SpaDES.core@box (>= 2.1.8.9010)",
                   "PredictiveEcology/LandR@development (>= 1.0.7.9007)",
                   "parallelly",
@@ -30,7 +30,7 @@ defineModule(sim, list(
                   "PredictiveEcology/mpbutils@fix/xt-boone-log-base (>= 0.1.3.9004)", "optimParallel", "purrr",
                   "quickPlot", "raster", "RColorBrewer",
                   "PredictiveEcology/reproducible@AI (>= 2.1.2.9069)",
-                  "PredictiveEcology/SpaDES.tools@development (>= 0.3.7.9021)",
+                  "PredictiveEcology/SpaDES.tools@development (>= 2.2.0.9013)",
                   "terra", "tmap"),
   parameters = rbind(
     defineParameter("cachePredict", "logical", TRUE, NA, NA,
@@ -54,7 +54,9 @@ defineModule(sim, list(
     # defineParameter("bgSettlingProp", "numeric", 0.1, 0, 1,
     #                 "The proportion of beetles that settle from those that could potentially settle, even if no pine"),
     defineParameter("dispersalKernel", "character", "Weibull3", NA, NA,
-                    paste("One of 'Weibull3', 'GeneralizedGamma', 'twodt', or 'Exponential'.")),
+                    paste("One of 'Weibull3', 'GeneralizedGamma', 'twodt', 'Exponential', or 'mixWeibull':",
+                          "a short Weibull without wind plus a longer one with wind (p_log10LongRatio,",
+                          "p_sdDistLong, p_mixShort).")),
     defineParameter("thresholdPineProportion", "numeric", 0.0, 0, 1,
                     paste("The threshold of proportion cover of pine in the pine layer that",
                           "is available to be attacked during predict mode.")),
@@ -1399,6 +1401,15 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
                    ll$upper <- c(upper_meanDist, upper_advectionMag, upper_sdDist)
                    ll
                  },
+                 mixwei = {
+                   ## short part (mean, sd; no wind), wind on the long part only; the long mean is the
+                   ## short's times 10^p_log10LongRatio, so it can't fall below it (no label switching)
+                   ll$p <- c(do.call(c, params[c("p_meanDist", "p_advectionMag", "p_sdDist")]),
+                             p_log10LongRatio = 1, p_sdDistLong = 1, p_mixShort = 0.5)
+                   ll$lower <- c(lower_meanDist, lower_advectionMag, 0.01, 0, 0.01, 0)
+                   ll$upper <- c(upper_meanDist, upper_advectionMag, upper_sdDist, 3, upper_sdDist, 1)
+                   ll
+                 },
   )
 
   p <- pars$p
@@ -1565,7 +1576,9 @@ distanceFunction <- function(dist, # angle,
                              landscape, fromCell, toCells, fromXY, toXYs, # nextYrVec,
                              propPineRas, p_advectionMag, windDir, p_meanDist, p_sdDist,
                              dispersalKernel, # maxDistance,
-                             windSpeed, p_nu = NULL, perCellShare = FALSE, cellArea = NULL, p_stayHome = 0) {
+                             windSpeed, p_nu = NULL, perCellShare = FALSE, cellArea = NULL, p_stayHome = 0,
+                             p_meanDistLong = NULL, p_sdDistLong = NULL, p_mixShort = NULL) {
+  dist0 <- if (is.null(dim(dist))) dist else dist[, 1, drop = TRUE] # before wind: the mixture's short part
 
   if (p_advectionMag > 0) {
     # fromAndToXY <- xyFromCell(propPineRas, c(fromCell, toCells))
@@ -1602,6 +1615,13 @@ distanceFunction <- function(dist, # angle,
     # dist <- dists[, "dists"]
   }
 
+  if (!is.null(p_mixShort)) {
+    ## mixWeibull: a share p_mixShort follows the short kernel, unmoved by wind; the rest the long one
+    prob <- p_mixShort * kernelShare(dist0, p_meanDist, p_sdDist, perCellShare, cellArea) +
+      (1 - p_mixShort) * kernelShare(dist, p_meanDistLong, p_sdDistLong, perCellShare, cellArea)
+    if (p_stayHome > 0) prob <- (1 - p_stayHome) * prob + p_stayHome * (toCells == fromCell)
+    return(prob * landscape[fromCell])
+  }
   prob <- kernelFn(p_meanDist, p_sdDist, dispersalKernel, dist, p_nu = p_nu)
   if (isTRUE(perCellShare)) {
     ## `prob` is a density per metre of distance: summed over cells it is 2*pi*meanDist/cellArea, not 1,
@@ -1727,6 +1747,19 @@ plotKernels <- function(p, reps = 10) {
          legend = c("annual average", "global average"),
          cex = 1.5)
   mtext(text = "Dispersal kernels", outer = TRUE, line = -3, xpd = TRUE)
+}
+
+## A Weibull3 kernel at distances `dist`: the density, or with perCellShare the share of the source's
+## dispersers landing in each cell (as distanceFunction() does for the single kernels)
+kernelShare <- function(dist, p_meanDist, p_sdDist, perCellShare, cellArea) {
+  prob <- kernelFn(p_meanDist, p_sdDist, "Weibull3", dist)
+  if (isTRUE(perCellShare)) {
+    R <- sqrt(cellArea / pi)
+    own <- dist < R
+    prob[!own] <- prob[!own] / (2 * pi * dist[!own]) * cellArea
+    if (any(own)) prob[own] <- kernelCdf(R, p_meanDist, p_sdDist, "Weibull3")
+  }
+  prob
 }
 
 kernelFn <- function(p_meanDist, p_sdDist, dispersalKernel, dist, p_nu) {
@@ -2030,6 +2063,9 @@ cohortData2PixelCohortData <- function(cd, pgm) {
 
 getQuotedSpread <- function(kernel = "weibul") {
   kern <- tolower(kernel)
+  quotedSpread <- NULL # "twodt" matched none of these, so this was never assigned and errored
+  if (grepl("^mixweib", kern))
+    return(quotedSpreadMixWeibull)
   if (grepl("weibul", kern))
     quotedSpread <- quotedSpreadWeibull3
   if (grepl("exponen", kern))
@@ -2326,7 +2362,7 @@ paramIndex <- function(dispersalKernel, params) {
 
 ## The number of kernel parameters, which come first in p (see dispersalFitIndiv)
 kernelParamCount <- function(dispersalKernel) {
-  switch(substr(tolower(dispersalKernel), 1, 6), weibul = 3L, genera = 4L, expone = 2L, twodt = 3L)
+  switch(substr(tolower(dispersalKernel), 1, 6), weibul = 3L, genera = 4L, expone = 2L, twodt = 3L, mixwei = 6L)
 }
 
 hostAttacksPerHa <- function(massAttacksDT, propPineRas, years = c(5, 6), colNameForPrediction = "ATKTREES") {

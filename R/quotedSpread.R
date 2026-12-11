@@ -28,6 +28,21 @@ quotedSpreadWeibull3 <- quote({
   return(out33)
 })
 
+quotedSpreadMixWeibull <- quote({
+  to <- xyFromCellAsInteger(massAttackRasStart, toCells)
+  from <- xyFromCellAsInteger(massAttackRasStart, starts)
+  args <- argsSetup(to, from, toCells = toCells,
+                    fromCell = starts, distanceFunction, landscape = massAttackRasStart,
+                    propPineRas, dispersalKernel, p, clNumber,
+                    windSpeedRas, windDirRas, maxDistance)
+  args$p_sdDist <- p[3]
+  args$p_meanDistLong <- p[1] * 10^p[4]
+  args$p_sdDistLong <- p[5]
+  args$p_mixShort <- p[6]
+  out33 <- do.call(SpaDES.tools::distanceFromEachPoint, args)
+  return(out33)
+})
+
 quotedSpreadExponential <- quote({
   # to <- terra::xyFromCell(massAttacksRas, toCells)
   # from <- terra::xyFromCell(massAttacksRas, starts)
@@ -197,6 +212,7 @@ argsSetup <- function(to, from, toCells, fromCell, distanceFunction,
 ## Never more than `maxDistance`. Weibull and exponential only; other kernels keep `maxDistance`.
 kernelCutoff <- function(p, dispersalKernel, windSpeedRange, maxDistance, prob = 1 - 1e-6) {
   k <- tolower(dispersalKernel)
+  if (grepl("^mixweib", k)) return(maxDistance)
   q <- if (grepl("weib", k)) {
     ss <- weibullShapeScale(p[1], p[3])
     stats::qweibull(prob, shape = ss$shape, scale = ss$scale)
