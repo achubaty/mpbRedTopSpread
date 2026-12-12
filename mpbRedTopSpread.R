@@ -453,7 +453,7 @@ dispersalFit <- function(sim) {
                                                         # currentTime = time(sim),
                                                         reqdPkgs = reqdPkgs(module = currentModule(sim),
                                                                             modulePath = modulePath(sim))[[currentModule(sim)]]
-                                ) |> Cache(.cacheExtra = list(keepLayers, dig),
+                                ) |> Cache(.cacheExtra = list(keepLayers, dig, objFunInner, objFun), # objective changes refit
                                            omitArgs = c("rasterToMatch", "propPinRas", "massAttacksDT", "hostCumDT",
                                                         "windDirStack", "windSpeedStack", "massAttacksStack",
                                                         "massAttacksDT", "cores", "paths"))
@@ -479,6 +479,16 @@ dispersalFit <- function(sim) {
                               dir.create(dirname(fns[["filename"]]), recursive = TRUE, showWarnings = FALSE)
                               saveRDS(df, file = fns[["filename"]]) |> Cache(useCache = file.exists(fns$filenameNoTime[1]),
                                                                             omitArgs = "file")
+                              if (!is.null(fm <- attr(df, "fitMetrics"))) {
+                                fm <- cbind(window = stToEn, bestval = df[[length(df)]]$optim$bestval, fm)
+                                ## beside DEobjs, not in it: Validate reads every file there that matches the run name
+                                fmDir <- file.path(dirname(dirname(fns[["filename"]])), "fitMetrics")
+                                dir.create(fmDir, showWarnings = FALSE)
+                                fwrite(fm, file.path(fmDir, sub("\\.rds$", ".csv", basename(fns[["filename"]]))))
+                                messageColoured("Fit metrics (in-sample) for ", stToEn, ":\n",
+                                                paste(capture.output(print(fm, digits = 3)), collapse = "\n"),
+                                                colour = "yellow")
+                              }
                               print(paste0("Done ", doing))
                               df
                             })
@@ -1040,7 +1050,7 @@ Validate <- function(sim) {
 
       objsToExport <- setdiff(formalArgs("objFun"),
                               # The following are small and passed at the time of the DEoptim call
-                              c("p", "quotedSpread", "distanceFunction"))
+                              c("p", "quotedSpread", "distanceFunction", "mode"))
       sim$omitPastPines <- FALSE
       # sim$p_sdDist <- p["p_sdDist"]
       sim$dispersalKernel <- P(sim)$dispersalKernel
@@ -1480,7 +1490,7 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
   objFunInner <- objFunInner
   objsToExport <- setdiff(formalArgs("objFun"),
                           # The following are small and passed at the time of the DEoptim call
-                          c("p", "quotedSpread", "distanceFunction"))
+                          c("p", "quotedSpread", "distanceFunction", "mode"))
   # need both the objsToExport vector, and the object called "objsToExport"
   objsToExport <- c(objsToExport, "reqdPkgs", "objsToExport", "libPaths")
 
@@ -1566,8 +1576,31 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
                                               failValue = Inf,
                                               convergence = params$deoptimConvergence)
       }
+      if (identical(likelihoodCells, "allPine")) {
+        ## in-sample fit on an absolute scale, at the best parameters, on the cells the likelihood scored
+        best <- DEout[[length(DEout)]]$member$bestmemit
+        predDT <- objFun(p = best, quotedSpread = quotedSpread, objFunInner = objFunInner, mode = "predict")
+        attr(DEout, "fitMetrics") <- fitMetrics(predDT)
+      }
   }
   return(DEout)
+}
+
+#' Absolute-scale fit metrics per tEnd from `objFun(mode = "predict")`: AUC of the predicted attacked trees
+#' for attacked vs not attacked cells, Spearman correlation, and R2 of log1p(predicted) vs log1p(observed)
+#' (squared correlation, and 1 - SSE/SST, which also penalizes bias)
+fitMetrics <- function(predDT) {
+  predDT[, {
+    att <- obs > 0
+    r <- rank(pred); n1 <- as.numeric(sum(att)); n0 <- as.numeric(sum(!att))
+    lp <- log1p(pred); lo <- log1p(obs)
+    list(nCells = .N, nAttacked = sum(att), obsTotal = sum(obs), predTotal = sum(pred),
+         predZeroOnAttacked = sum(pred[att] == 0),
+         AUC = (sum(r[att]) - n1 * (n1 + 1) / 2) / (n1 * n0),
+         spearman = suppressWarnings(cor(pred, obs, method = "spearman")),
+         R2log1p = suppressWarnings(cor(lp, lo))^2,
+         NSElog1p = 1 - sum((lo - lp)^2) / sum((lo - mean(lo))^2))
+  }, by = "tEnd"]
 }
 
 

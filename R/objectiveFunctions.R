@@ -7,7 +7,7 @@ objFun <- function(p, propPineRas,
                    dispersalKernel,
                    maxDistance, windDirStack, windSpeedStack,
                    likelihoodCells, toCellsForFit, HaPerPixel, growDataset, growthData, objFunInner,
-                   hostCumDT, pIdx, hostHaPerPixel) {
+                   hostCumDT, pIdx, hostHaPerPixel, mode = "fit") {
 
   # DEoptim, when used across a network, inefficiently moves large objects every time
   #   it calls makes an objFun call. Better to move the objects to each node's disk,
@@ -81,9 +81,18 @@ objFun <- function(p, propPineRas,
     growDataset = growDataset,
     growthData = growthData,
     hostCumDT = hostCumDT, pIdx = pIdx, hostHaPerPixel = hostHaPerPixel,
+    mode = mode,
     objFunInner # the function
   )
 
+  if (identical(mode, "predict")) {
+    ## each scored cell's expected and observed attacked trees, by tEnd (likelihoodCells = "allPine")
+    return(rbindlist(Map(tEnd = years$tEnd, toCells = years$toCells, pred = outBig, function(tEnd, toCells, pred) {
+      madt <- massAttacksDT[layerName == tEnd]
+      obs <- madt$ATKTREES[match(toCells, madt$pixel)]
+      data.table(tEnd = tEnd, pixel = toCells, obs = fifelse(is.na(obs), 0, obs), pred = pred)
+    })))
+  }
   sum(unlist(outBig), na.rm = TRUE)
 
 }
@@ -189,16 +198,10 @@ objFunInner <- function(
   # likelihood
   if (identical(mode, "fit")) {
     nbSize <- if (is.null(pIdx$nbSize)) 0.2 else 10^p[[pIdx$nbSize]]
+    ## an attacked cell the model gives no beetles has likelihood 0: the sum is -Inf and the objective Inf,
+    ##   which DEoptimIterative refuses (failValue = Inf). Replacing those -Inf with the lowest finite value
+    ##   let fits predict 0 for nearly every attacked cell at little cost.
     lll <- dnbinom(round(ATKTREESNextYear), mu = expectedNum*p_rescaler, size = nbSize, log = TRUE)
-    theInfs <- is.infinite(lll)
-    if (any(theInfs)) {
-      if (all(theInfs)) {
-        lowestProb <- -Inf
-      } else {
-        lowestProb <- min(lll[!theInfs])
-      }
-      lll[theInfs] <- lowestProb
-    }
     objFunVal <- lll
 
     out <- -round(sum(objFunVal, na.rm = TRUE), 3) # negative so optimizer does minimize
