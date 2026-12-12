@@ -169,6 +169,11 @@ objFunInner <- function(
   }
 
   expectedNum <- out$val # * 1125 * prod(res(massAttackRasStart))/1e4
+  if (!is.null(pIdx$background)) {
+    ## background: a share p_background of the dispersers lands at random, evenly over the scored pine cells
+    pBg <- p[[pIdx$background]]
+    expectedNum <- (1 - pBg) * expectedNum + pBg * totalPropaguleNumber / length(toCells)
+  }
 
   # Rescale -- we are interested in the distribution, not the absolute values -- maybe?: TODO
   ## "allPine": the post-growth dispersers are distributed by each cell's share, and no more (no multiplier)

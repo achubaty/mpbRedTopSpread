@@ -111,6 +111,10 @@ defineModule(sim, list(
     defineParameter("stayHome", "logical", FALSE, NA, NA,
                     paste("TRUE: fit the share of a cell's dispersers that stay in it (p_stayHome, 0 to 1), the rest",
                           "spread by the kernel. likelihoodCells = 'allPine' only.")),
+    defineParameter("background", "logical", FALSE, NA, NA,
+                    paste("TRUE: fit the share of next year's dispersers that land at random, evenly over the pine",
+                          "cells, rather than by the kernel (p_background, 0 to 1; 0 is no background).",
+                          "likelihoodCells = 'allPine' only.")),
     defineParameter("itermax", "numeric", 1000, 1, NA,
                     "The most DEoptim generations per fit; deoptimConvergence usually stops it sooner."),
     defineParameter("deoptimConvergence", "list", list(window = 100, minGenerations = 150), NA, NA,
@@ -1428,6 +1432,10 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
     if (!identical(params$likelihoodCells, "allPine")) stop("stayHome needs likelihoodCells = 'allPine'")
     p <- c(p, p_stayHome = 0.5); lower <- c(lower, 0); upper <- c(upper, 1)
   }
+  if (!is.null(pIdx$background)) {
+    if (!identical(params$likelihoodCells, "allPine")) stop("background needs likelihoodCells = 'allPine'")
+    p <- c(p, p_background = 0.1); lower <- c(lower, 0); upper <- c(upper, 1)
+  }
   stopifnot(length(p) == pIdx$nKernelAndExtra)
   HaPerPixel <- NULL # objFunInner regrows each source year from p only when the growth is fitted
   if (identical(params$dataset, "Ricker")) {
@@ -1440,7 +1448,7 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
     ## appended after the kernel's parameters: booneFitGrowth() takes the last 2
     p <- c(p, p_booneLog10Scale = 0, p_booneShift = 0)
     lower <- c(lower, -1, -2)
-    upper <- c(upper, 3, 2)
+    upper <- c(upper, 3, 4) # booneShift's upper was 2: fits sat on it
     HaPerPixel <- prod(terra::res(massAttacksStack)) / 1e4
   }
   growDataset <- params$dataset
@@ -2356,6 +2364,7 @@ paramIndex <- function(dispersalKernel, params) {
   if (identical(params$hostDepletion, "fit")) out$host <- (i <- i + 1L)
   if (isTRUE(params$fitNBsize)) out$nbSize <- (i <- i + 1L)
   if (isTRUE(params$stayHome)) out$stayHome <- (i <- i + 1L)
+  if (isTRUE(params$background)) out$background <- (i <- i + 1L)
   out$nKernelAndExtra <- i
   out
 }
