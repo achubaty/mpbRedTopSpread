@@ -116,6 +116,12 @@ defineModule(sim, list(
                           "inside it: a number of attacked trees (p_log10ImmigrantsPlus1 = log10(1 + trees); 0 is none)",
                           "spread over the scored cells, declining exponentially eastward from the study area's west",
                           "edge (p_immigrantDecayPerKm; 0 is even). likelihoodCells = 'allPine' only.")),
+    defineParameter("seedFits", "character", NA, NA, NA,
+                    paste("Run names (folders under the outputs folder) whose best fit for the same window starts",
+                          "DEoptim's population, mapped onto this model (no immigrants; a single Weibull as",
+                          "mixWeibull's long part alone), so a nested model's optimum is in it from the start.")),
+    defineParameter("fitSeed", "integer", NA, NA, NA,
+                    "Random seed for each window's starting population and DEoptim; NA: not set."),
     defineParameter("itermax", "numeric", 1000, 1, NA,
                     "The most DEoptim generations per fit; deoptimConvergence usually stops it sooner."),
     defineParameter("deoptimConvergence", "list", list(window = 100, minGenerations = 150), NA, NA,
@@ -439,6 +445,8 @@ dispersalFit <- function(sim) {
                                                         growthData = mod$growthData,
                                                         hostCumDT = if (identical(Par$hostDepletion, "fit"))
                                                           hostCumAttacks(sim$massAttacksDT, Par$colNameForPrediction),
+                                                        seedMembers = seedMembersFor(Par$seedFits, dirname(outputPath(sim)),
+                                                                                     start, end),
                                                         maxDistance = P(sim)$maxDistance,
                                                         params = params,
                                                         windDirStack = sim$windDirStack[[keepLayersClimate]],
@@ -1369,7 +1377,7 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
                          params, #currentTime, bgSettlingProp,
                          type, reqdPkgs,
                          windDirStack, windSpeedStack, dispersalKernel, paths, figurePath,
-                         cores, .runName, growthData = NULL, hostCumDT = NULL) {
+                         cores, .runName, growthData = NULL, hostCumDT = NULL, seedMembers = NULL) {
 
   if (isTRUE(any(is.na(cores)))) cores <- NULL
   # Make sure propPineRas is indeed a proportion
@@ -1481,9 +1489,17 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
 
   # p_sdDist <- p["p_sdDist"] # sqrt(variance(of the Weibull distribution)) --> contributes to shape and scale parameters
   p_advectionMag <- p["p_advectionMag"]
+  if (!is.na(params$fitSeed)) set.seed(params$fitSeed)
   p[] <- sapply(seq_along(p), function(x) runif(1, lower[x], upper[x]))
   names(lower) <- names(p)
   names(upper) <- names(p)
+  initialpop <- NULL
+  if (length(seedMembers)) {
+    ## the seeded members first, then random ones: clusterSetup keeps the first NP rows (one per worker)
+    seeds <- do.call(rbind, lapply(seedMembers, nestedMember, target = names(p), lower = lower, upper = upper))
+    initialpop <- rbind(seeds, t(replicate(200, runif(length(p), lower, upper))))
+    colnames(initialpop) <- names(p)
+  }
 
   libPaths <- .libPaths()
 
@@ -1523,7 +1539,7 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
                               libPath = libPaths[1],
                               logPath = file.path(paths$outputPath, "log"),
                               objsNeeded = objsToExport,
-                              pkgsNeeded = reqdPkgs, nCoresNeeded = 30)
+                              pkgsNeeded = reqdPkgs, nCoresNeeded = 30, initialpop = initialpop)
       on.exit(try(parallel::stopCluster(control$cl)), add = TRUE)
       # put objsToExport into .GlobalEnv -- the DEoptim function gets all arguments from .GlobalEnv
       if (FALSE) { # all brought into clusterSetup
@@ -1588,6 +1604,35 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
       }
   }
   return(DEout)
+}
+
+#' Each `runs`' best parameters for the window `start`_`end` (its latest DE file), named
+seedMembersFor <- function(runs, outputsDir, start, end) {
+  if (all(is.na(runs))) return(NULL)
+  lapply(runs, function(r) {
+    fs <- dir(file.path(outputsDir, r, "mpbRedTopSpread", DEobjsDir), pattern = paste0("_", start, "_", end, "_"),
+              full.names = TRUE)
+    if (!length(fs)) stop("seedFits: no ", start, "_", end, " fit in ", r)
+    DE <- readRDS(tail(sort(fs), 1))
+    last <- DE[[length(DE)]]
+    setNames(last$member$bestmemit, names(last$member$lower))
+  })
+}
+
+#' A fit's parameters `src` as a member of the model with parameters `target` that nests it: immigrants 0;
+#' a single Weibull (with wind) is mixWeibull's long part alone (p_mixShort 0, the long mean the same)
+nestedMember <- function(src, target, lower, upper) {
+  out <- setNames(rep(NA_real_, length(target)), target)
+  common <- intersect(names(src), target)
+  out[common] <- src[common]
+  if ("p_mixShort" %in% target && !"p_mixShort" %in% names(src))
+    out[c("p_mixShort", "p_log10LongRatio", "p_sdDistLong")] <- c(0, 0, src[["p_sdDist"]])
+  if ("p_log10ImmigrantsPlus1" %in% target && !"p_log10ImmigrantsPlus1" %in% names(src))
+    out[c("p_log10ImmigrantsPlus1", "p_immigrantDecayPerKm")] <- 0
+  if (anyNA(out)) stop("seedFits: no value for ", paste(target[is.na(out)], collapse = ", "))
+  if (any(out < lower | out > upper))
+    message("seedFits: ", paste(target[out < lower | out > upper], collapse = ", "), " clamped to the bounds")
+  pmin(pmax(out, lower), upper)
 }
 
 #' Absolute-scale fit metrics per tEnd from `objFun(mode = "predict")`: AUC of the predicted attacked trees
