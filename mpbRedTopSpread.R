@@ -111,10 +111,11 @@ defineModule(sim, list(
     defineParameter("stayHome", "logical", FALSE, NA, NA,
                     paste("TRUE: fit the share of a cell's dispersers that stay in it (p_stayHome, 0 to 1), the rest",
                           "spread by the kernel. likelihoodCells = 'allPine' only.")),
-    defineParameter("background", "logical", FALSE, NA, NA,
-                    paste("TRUE: fit the share of next year's dispersers that land at random, evenly over the pine",
-                          "cells, rather than by the kernel (p_background, 0 to 1; 0 is no background).",
-                          "likelihoodCells = 'allPine' only.")),
+    defineParameter("immigration", "logical", FALSE, NA, NA,
+                    paste("TRUE: fit immigrants from outside the study area, added to the kernel's dispersers from",
+                          "inside it: a number of attacked trees (p_log10ImmigrantsPlus1 = log10(1 + trees); 0 is none)",
+                          "spread over the scored cells, declining exponentially eastward from the study area's west",
+                          "edge (p_immigrantDecayPerKm; 0 is even). likelihoodCells = 'allPine' only.")),
     defineParameter("itermax", "numeric", 1000, 1, NA,
                     "The most DEoptim generations per fit; deoptimConvergence usually stops it sooner."),
     defineParameter("deoptimConvergence", "list", list(window = 100, minGenerations = 150), NA, NA,
@@ -1421,7 +1422,8 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
                    ll$p <- c(do.call(c, params[c("p_meanDist", "p_advectionMag", "p_sdDist")]),
                              p_log10LongRatio = 1, p_sdDistLong = 1, p_mixShort = 0.5)
                    ll$lower <- c(lower_meanDist, lower_advectionMag, 0.01, 0, 0.01, 0)
-                   ll$upper <- c(upper_meanDist, upper_advectionMag, upper_sdDist, 3, upper_sdDist, 1)
+                   ## the long part's CV at most 2: at 30 it went flat over 100 km, standing in for immigration
+                   ll$upper <- c(upper_meanDist, upper_advectionMag, upper_sdDist, 3, 2, 1)
                    ll
                  },
   )
@@ -1442,9 +1444,11 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
     if (!identical(params$likelihoodCells, "allPine")) stop("stayHome needs likelihoodCells = 'allPine'")
     p <- c(p, p_stayHome = 0.5); lower <- c(lower, 0); upper <- c(upper, 1)
   }
-  if (!is.null(pIdx$background)) {
-    if (!identical(params$likelihoodCells, "allPine")) stop("background needs likelihoodCells = 'allPine'")
-    p <- c(p, p_background = 0.1); lower <- c(lower, 0); upper <- c(upper, 1)
+  if (!is.null(pIdx$immigrants)) {
+    if (!identical(params$likelihoodCells, "allPine")) stop("immigration needs likelihoodCells = 'allPine'")
+    ## 0 to 1e8 trees; 0 to 0.05 per km (an e-folding distance of 20 km or more; 0 is even)
+    p <- c(p, p_log10ImmigrantsPlus1 = 3, p_immigrantDecayPerKm = 0.005)
+    lower <- c(lower, 0, 0); upper <- c(upper, 8, 0.05)
   }
   stopifnot(length(p) == pIdx$nKernelAndExtra)
   HaPerPixel <- NULL # objFunInner regrows each source year from p only when the growth is fitted
@@ -2397,7 +2401,10 @@ paramIndex <- function(dispersalKernel, params) {
   if (identical(params$hostDepletion, "fit")) out$host <- (i <- i + 1L)
   if (isTRUE(params$fitNBsize)) out$nbSize <- (i <- i + 1L)
   if (isTRUE(params$stayHome)) out$stayHome <- (i <- i + 1L)
-  if (isTRUE(params$background)) out$background <- (i <- i + 1L)
+  if (isTRUE(params$immigration)) {
+    out$immigrants <- (i <- i + 1L)
+    out$immigrantDecay <- (i <- i + 1L)
+  }
   out$nKernelAndExtra <- i
   out
 }

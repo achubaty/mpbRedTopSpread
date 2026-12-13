@@ -178,10 +178,12 @@ objFunInner <- function(
   }
 
   expectedNum <- out$val # * 1125 * prod(res(massAttackRasStart))/1e4
-  if (!is.null(pIdx$background)) {
-    ## background: a share p_background of the dispersers lands at random, evenly over the scored pine cells
-    pBg <- p[[pIdx$background]]
-    expectedNum <- (1 - pBg) * expectedNum + pBg * totalPropaguleNumber / length(toCells)
+  if (!is.null(pIdx$immigrants)) {
+    ## immigrants from outside the study area, on top of the dispersers from inside it: 10^p - 1 trees,
+    ##   spread over the scored cells, declining exponentially eastward from the study area's west edge
+    xKm <- (terra::xFromCell(rasterTemplate, toCells) - terra::xmin(rasterTemplate)) / 1000
+    w <- exp(-p[[pIdx$immigrantDecay]] * xKm)
+    expectedNum <- expectedNum + (10^p[[pIdx$immigrants]] - 1) * w / sum(w)
   }
 
   # Rescale -- we are interested in the distribution, not the absolute values -- maybe?: TODO
