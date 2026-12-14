@@ -122,6 +122,9 @@ defineModule(sim, list(
                           "mixWeibull's long part alone), so a nested model's optimum is in it from the start.")),
     defineParameter("fitSeed", "integer", NA, NA, NA,
                     "Random seed for each window's starting population and DEoptim; NA: not set."),
+    defineParameter("nCoresNeeded", "integer", 30L, 4L, NA,
+                    paste("Workers each fit asks clusters::clusterSetup() for. DEoptim's population size, NP, is",
+                          "the number of workers the cluster gets (fewer when cores or memory are short).")),
     defineParameter("itermax", "numeric", 1000, 1, NA,
                     "The most DEoptim generations per fit; deoptimConvergence usually stops it sooner."),
     defineParameter("deoptimConvergence", "list", list(window = 100, minGenerations = 150), NA, NA,
@@ -1497,7 +1500,7 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
   if (length(seedMembers)) {
     ## the seeded members first, then random ones: clusterSetup keeps the first NP rows (one per worker)
     seeds <- do.call(rbind, lapply(seedMembers, nestedMember, target = names(p), lower = lower, upper = upper))
-    initialpop <- rbind(seeds, t(replicate(200, runif(length(p), lower, upper))))
+    initialpop <- rbind(seeds, t(replicate(max(200, params$nCoresNeeded), runif(length(p), lower, upper))))
     colnames(initialpop) <- names(p)
   }
 
@@ -1539,7 +1542,7 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
                               libPath = libPaths[1],
                               logPath = file.path(paths$outputPath, "log"),
                               objsNeeded = objsToExport,
-                              pkgsNeeded = reqdPkgs, nCoresNeeded = 30, initialpop = initialpop)
+                              pkgsNeeded = reqdPkgs, nCoresNeeded = params$nCoresNeeded, initialpop = initialpop)
       on.exit(try(parallel::stopCluster(control$cl)), add = TRUE)
       # put objsToExport into .GlobalEnv -- the DEoptim function gets all arguments from .GlobalEnv
       if (FALSE) { # all brought into clusterSetup
