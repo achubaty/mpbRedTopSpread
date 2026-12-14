@@ -1612,14 +1612,20 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
 #' Each `runs`' best parameters for the window `start`_`end` (its latest DE file), named
 seedMembersFor <- function(runs, outputsDir, start, end) {
   if (all(is.na(runs))) return(NULL)
-  lapply(runs, function(r) {
+  ## a run without this window is skipped: a nested model may have no fit there (ecoregions' Dv4, without
+  ## immigrants, refused every parameter set in 4 of its 6 windows)
+  out <- lapply(runs, function(r) {
     fs <- dir(file.path(outputsDir, r, "mpbRedTopSpread", DEobjsDir), pattern = paste0("_", start, "_", end, "_"),
               full.names = TRUE)
-    if (!length(fs)) stop("seedFits: no ", start, "_", end, " fit in ", r)
+    if (!length(fs)) {
+      message("seedFits: no ", start, "_", end, " fit in ", r, "; not used for this window")
+      return(NULL)
+    }
     DE <- readRDS(tail(sort(fs), 1))
     last <- DE[[length(DE)]]
     setNames(last$member$bestmemit, names(last$member$lower))
   })
+  Filter(Negate(is.null), out)
 }
 
 #' A fit's parameters `src` as a member of the model with parameters `target` that nests it: immigrants 0;
