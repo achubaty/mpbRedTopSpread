@@ -124,7 +124,7 @@ objFunInner <- function(
 
   massAttacksDTThisYr <- massAttacksDT[layerName %in% t0LayerNam]
   if (!is.null(HaPerPixel))
-    massAttacksDTThisYr <- grow(massAttacksDTThisYr, growDataset, HaPerPixel, growthData, p)
+    massAttacksDTThisYr <- grow(massAttacksDTThisYr, growDataset, HaPerPixel, growthData, p, pIdx)
   # rasterTemplate <- rast(massAttacksStack[[t0]])
   massAttackRasStart <- rasterTemplate
   massAttackRasStart[massAttacksDTThisYr$pixel] <- massAttacksDTThisYr$greenTreesYr_t # note green trees

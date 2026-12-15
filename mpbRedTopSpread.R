@@ -111,6 +111,11 @@ defineModule(sim, list(
     defineParameter("stayHome", "logical", FALSE, NA, NA,
                     paste("TRUE: fit the share of a cell's dispersers that stay in it (p_stayHome, 0 to 1), the rest",
                           "spread by the kernel. likelihoodCells = 'allPine' only.")),
+    defineParameter("growthCovariates", "character", NA_character_, NA, NA,
+                    paste("Columns of Kevan's data (sim$pointsA), e.g. c('cold_tolerance', 'smi'). Each, standardized",
+                          "over all cells and years, is added to log growth times a fitted coefficient",
+                          "(p_growthCov_<name>, -3 to 3), using its value at the source cell in the year the brood",
+                          "flies (the next year). NA in the data counts as the mean. Kevan's data only.")),
     defineParameter("immigration", "logical", FALSE, NA, NA,
                     paste("TRUE: fit immigrants from outside the study area, added to the kernel's dispersers from",
                           "inside it: a number of attacked trees (p_log10ImmigrantsPlus1 = log10(1 + trees); 0 is none)",
@@ -698,6 +703,7 @@ Init <- function(sim) {
     mod$controlledStack <- stacks$controlledStack
     stacks$controlledStack <- NULL
     list2env(stacks, envir(sim))
+    mod$growthCovDT <- growthCovariatesDT(k, P(sim)$growthCovariates, rasTemplate, terra::crs(sim$pineMap))
 
   }
 
@@ -718,6 +724,9 @@ Init <- function(sim) {
   }
   ),
   by = "layerName"]
+  if (!all(is.na(P(sim)$growthCovariates)) && is.null(mod$growthCovDT))
+    stop("growthCovariates needs Kevan's data (sim$pointsA), which has the covariates per cell and year")
+  if (!is.null(mod$growthCovDT)) sim$massAttacksDT <- addGrowthCovariates(sim$massAttacksDT, mod$growthCovDT)
   if (!is.null(mod$controlledStack))
     sim$massAttacksDT[, CONTROLLED := {
       v <- unlist(terra::extract(mod$controlledStack[[.BY[[1]]]], cbind(x, y)))
@@ -942,7 +951,8 @@ Validate <- function(sim) {
                           thresholdPineProportion = Par$thresholdPineProportion,
                           likelihoodCells = Par$likelihoodCells,
                           dig = digs, outputPath = outputPath(sim),
-                          currentModule = currentModule(sim), objFunInner = objFunInner) |>
+                          currentModule = currentModule(sim), objFunInner = objFunInner,
+                          growthCovDT = mod$growthCovDT) |>
                Cache(omitArgs = c("quotedSpread", "propPineRas", "massAttacksDT", "massAttacksStack",
                                   "windDirStack", "windSpeedStack", "climateSuitabilityMaps",
                                   "rasTemplate", "simEnvir"),
@@ -1433,8 +1443,9 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
                    ll$p <- c(do.call(c, params[c("p_meanDist", "p_advectionMag", "p_sdDist")]),
                              p_log10LongRatio = 1, p_sdDistLong = 1, p_mixShort = 0.5)
                    ll$lower <- c(lower_meanDist, lower_advectionMag, 0.01, 0, 0.01, 0)
-                   ## the long part's CV at most 2: at 30 it went flat over 100 km, standing in for immigration
-                   ll$upper <- c(upper_meanDist, upper_advectionMag, upper_sdDist, 3, 2, 1)
+                   ## the long part's CV up to 30 (capped at 2 in 58c24c5 so it could not stand in for immigration;
+                   ## immigration is its own term, and the fits without it sat at 30, 18-51 log-likelihood units better)
+                   ll$upper <- c(upper_meanDist, upper_advectionMag, upper_sdDist, 3, 30, 1)
                    ll
                  },
   )
@@ -1460,6 +1471,10 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
     ## 0 to 1e8 trees; 0 to 0.05 per km (an e-folding distance of 20 km or more; 0 is even)
     p <- c(p, p_log10ImmigrantsPlus1 = 3, p_immigrantDecayPerKm = 0.005)
     lower <- c(lower, 0, 0); upper <- c(upper, 8, 0.05)
+  }
+  if (!is.null(pIdx$cov)) {
+    p <- c(p, setNames(rep(0, length(pIdx$cov)), sub("^COV_", "p_growthCov_", names(pIdx$cov))))
+    lower <- c(lower, rep(-3, length(pIdx$cov))); upper <- c(upper, rep(3, length(pIdx$cov)))
   }
   stopifnot(length(p) == pIdx$nKernelAndExtra)
   HaPerPixel <- NULL # objFunInner regrows each source year from p only when the growth is fitted
@@ -1638,6 +1653,7 @@ nestedMember <- function(src, target, lower, upper) {
     out[c("p_mixShort", "p_log10LongRatio", "p_sdDistLong")] <- c(0, 0, src[["p_sdDist"]])
   if ("p_log10ImmigrantsPlus1" %in% target && !"p_log10ImmigrantsPlus1" %in% names(src))
     out[c("p_log10ImmigrantsPlus1", "p_immigrantDecayPerKm")] <- 0
+  out[setdiff(grep("^p_growthCov_", target, value = TRUE), names(src))] <- 0
   if (anyNA(out)) stop("seedFits: no value for ", paste(target[is.na(out)], collapse = ", "))
   if (any(out < lower | out > upper))
     message("seedFits: ", paste(target[out < lower | out > upper], collapse = ", "), " clamped to the bounds")
@@ -1761,7 +1777,7 @@ aggregateRasByDT <- function(ras, newRas, fn = sum) {
 }
 
 
-grow <- function(massAttacksDT, dataset, HaPerPixel, growthData, p = NULL) {#, year = NULL) {
+grow <- function(massAttacksDT, dataset, HaPerPixel, growthData, p = NULL, pIdx = NULL) {#, year = NULL) {
   ## determine the actual growth based on the actual number of attacked trees/ha
   # layerNames <- unique(massAttacksDT$layerName)
   # if (!is.null(year)) layerNames <- grep(year, layerNames, value = TRUE)
@@ -1779,6 +1795,10 @@ grow <- function(massAttacksDT, dataset, HaPerPixel, growthData, p = NULL) {#, y
     massAttacksDT[has, greenTreesYr_t := xt(dispersers[has], CLIMATE, dataset,
                                             HaPerPixel, growthData)]
   }
+  ## growthCovariates: log growth + sum of coefficient x standardized covariate (columns COV_<name>)
+  if (!is.null(p) && length(pIdx$cov))
+    massAttacksDT[, greenTreesYr_t := greenTreesYr_t *
+                    exp(as.vector(as.matrix(.SD) %*% as.numeric(p[pIdx$cov]))), .SDcols = names(pIdx$cov)]
 
   return(massAttacksDT)
 }
@@ -2041,7 +2061,7 @@ stacksPredVObs <- function(massAttacksStack, predictedStack, propPineMap, thresh
 
 #' @param massAttacksDT A data.table with `colNameForPrediction` column.
 growPredict <- function(massAttacksDT, thresholdAttackTreesMinDetectable, colNameForPrediction,
-                        growDataset, growthData, HaPerPixel, p = NULL) {
+                        growDataset, growthData, HaPerPixel, p = NULL, pIdx = NULL) {
   #if (missing(growYear))
   #  growYear <- currentTime
   # if (NROW(predictedDT) == 0) {
@@ -2062,7 +2082,7 @@ growPredict <- function(massAttacksDT, thresholdAttackTreesMinDetectable, colNam
     # browser()
     message("The number of attacked trees has fallen below sim$thresholdAttackTreesMinDetectable; the outbreak is over!")
   }
-  grow(massAttacksDTforPredict, growDataset, HaPerPixel, growthData, p)
+  grow(massAttacksDTforPredict, growDataset, HaPerPixel, growthData, p, pIdx)
 }
 
 colnamesToDEout <- function(fit_mpbSpreadOptimizer, paramNames = c("p_meanDist", "p_advectionMag", "p_sdDist", "p_rescaler")) {
@@ -2241,7 +2261,7 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
                          colNameForPrediction, growDataset,
                          growthData, HaPerPixel, .runName, maxDistance,
                          dispersalKernel, thresholdPineProportion, likelihoodCells, dig,
-                         outputPath, currentModule, objFunInner) {
+                         outputPath, currentModule, objFunInner, growthCovDT = NULL) {
   DEout <- readRDS(file)
   maDTOrig <- copy(massAttacksDT)
   attackedTreesName <- colNameForPrediction
@@ -2321,7 +2341,7 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
                                             colNameForPrediction = colNameForPrediction,
                                             growDataset = growDataset,
                                             growthData = growthData,
-                                            HaPerPixel = HaPerPixel, p = p)
+                                            HaPerPixel = HaPerPixel, p = p, pIdx = pIdx)
 
     message("Mean pixel growth rate: ", round(mean(massAttacksDT_t0_1Yr$greenTreesYr_t/massAttacksDT_t0_1Yr$ATKTREES), 3))
     hasBeetleMap <- terra::rast(massAttacksStack[[t0Nam]])# > 1
@@ -2392,6 +2412,7 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
     )
     if ("CONTROLLED" %in% names(maDTOrig))
       set(maDTNew, NULL, "CONTROLLED", maDTNew$ATKTREES * controlShare)
+    if (!is.null(growthCovDT)) maDTNew <- addGrowthCovariates(maDTNew, growthCovDT)
     xys <- terra::xyFromCell(climateSuitabilityMaps[[t1Nam]], cell = predNoZeros[[pixelName]])
     maDT <- data.table(maDTNew, xys)
 
@@ -2449,6 +2470,29 @@ hostCumAttacks <- function(massAttacksDT, colNameForPrediction = "ATKTREES") {
 
 ## Where the optional fitted parameters sit in p: after the kernel's, in this order, before the growth's.
 ## The fit and prediction both use this, so they agree.
+## growthCovariates: each covariate's standardized value per pixel, keyed by the SOURCE year's layerName (the
+## value is the next year's: the year the brood flies). NULL when none are asked for.
+growthCovariatesDT <- function(k, covs, rasTemplate, crsTo) {
+  if (!length(covs) || all(is.na(covs))) return(NULL)
+  miss <- setdiff(covs, names(k))
+  if (length(miss)) stop("growthCovariates not in Kevan's data: ", paste(miss, collapse = ", "))
+  xy <- terra::crds(terra::project(terra::vect(k), crsTo))
+  cd <- data.table(pixel = terra::cellFromXY(rasTemplate, xy), year = as.integer(k$year),
+                   as.data.frame(k)[, covs, drop = FALSE])
+  cd <- cd[!is.na(pixel), lapply(.SD, mean, na.rm = TRUE), by = c("pixel", "year"), .SDcols = covs]
+  for (cv in covs) set(cd, NULL, cv, as.numeric(scale(cd[[cv]])))
+  setnames(cd, covs, paste0("COV_", covs))
+  cd[, layerName := paste0("X", year - 1L)][, year := NULL][]
+}
+
+## Adds growthCovDT's COV_ columns to `dt` by pixel and layerName; a missing value is 0 (the mean)
+addGrowthCovariates <- function(dt, growthCovDT) {
+  cols <- grep("^COV_", names(growthCovDT), value = TRUE)
+  v <- growthCovDT[dt, on = c("pixel", "layerName"), mget(cols)]
+  for (cv in cols) set(dt, NULL, cv, fifelse(is.na(v[[cv]]), 0, v[[cv]]))
+  dt
+}
+
 paramIndex <- function(dispersalKernel, params) {
   i <- kernelParamCount(dispersalKernel)
   out <- list()
@@ -2458,6 +2502,11 @@ paramIndex <- function(dispersalKernel, params) {
   if (isTRUE(params$immigration)) {
     out$immigrants <- (i <- i + 1L)
     out$immigrantDecay <- (i <- i + 1L)
+  }
+  covs <- params$growthCovariates
+  if (length(covs) && !all(is.na(covs))) {
+    out$cov <- setNames(i + seq_along(covs), paste0("COV_", covs)) # names: the massAttacksDT columns
+    i <- i + length(covs)
   }
   out$nKernelAndExtra <- i
   out
