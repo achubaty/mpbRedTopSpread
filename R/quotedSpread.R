@@ -8,7 +8,7 @@ quotedSpreadWeibull3 <- quote({
                     propPineRas, dispersalKernel, p, clNumber,
                     windSpeedRas, windDirRas, maxDistance)
   args$p_sdDist <- p[3]
-  out33 <- do.call(SpaDES.tools::distanceFromEachPoint, args)
+  out33 <- spreadFromArgs(args)
   # out33 <- SpaDES.tools::distanceFromEachPoint(
   #   to = to,
   #   from = from,
@@ -39,7 +39,7 @@ quotedSpreadMixWeibull <- quote({
   args$p_meanDistLong <- p[1] * 10^p[4]
   args$p_sdDistLong <- p[5]
   args$p_mixShort <- p[6]
-  out33 <- do.call(SpaDES.tools::distanceFromEachPoint, args)
+  out33 <- spreadFromArgs(args)
   return(out33)
 })
 
@@ -173,6 +173,51 @@ xyFromCellAsInteger <- function(massAttackRasStart, pixels) {
   out
 }
 
+
+## The Weibull kernels' spread in C++, mpbutils::kernelSpreadCpp(): the values of
+## SpaDES.tools::distanceFromEachPoint(cumulativeFn = "+") with distanceFunction(), without R work on each
+## source's pairs (2026-12-14 profile: 83% of one 343 s ecoregions evaluation was distanceFunction()).
+## options(mpbRedTopSpread.kernelCpp = FALSE), or other kernels, use distanceFromEachPoint().
+spreadFromArgs <- function(args) {
+  if (!isTRUE(getOption("mpbRedTopSpread.kernelCpp", TRUE)) || !grepl("weib", tolower(args$dispersalKernel)))
+    return(do.call(SpaDES.tools::distanceFromEachPoint, args))
+  mix <- !is.null(args$p_mixShort)
+  stayHome <- if (is.null(args$p_stayHome)) 0 else as.numeric(args$p_stayHome)
+  perCellShare <- isTRUE(args$perCellShare)
+  if (!mix && !perCellShare && stayHome > 0) stop("p_stayHome needs perCellShare (likelihoodCells = 'allPine')")
+  land <- args$landscape
+  xy <- c("x", "y")
+  ## as distanceFromEachPoint(): cells from the given coordinates; as distanceFunction(): cell centres for the wind
+  fromCell <- terra::cellFromXY(land, args$from[, xy, drop = FALSE])
+  toCells <- terra::cellFromXY(land, args$to[, xy, drop = FALSE])
+  fromXYc <- terra::xyFromCell(args$propPineRas, fromCell)
+  toXYc <- terra::xyFromCell(args$propPineRas, toCells)
+  windDir <- args$windDir; windSpeed <- args$windSpeed
+  if (length(windDir) > 1) {
+    windDir <- windDir[fromCell]
+    windSpeed <- windSpeed[fromCell]
+  }
+  advMag <- as.numeric(args$p_advectionMag)
+  pAdvecMagTimesWindSpeed <- advMag * windSpeed
+  radWindDir <- (windDir * pi) / 180 # CircStats::rad()
+  long <- if (mix) weibullShapeScale(args$p_meanDistLong, args$p_sdDistLong) else
+    weibullShapeScale(args$p_meanDist, args$p_sdDist)
+  short <- if (mix) weibullShapeScale(args$p_meanDist, args$p_sdDist) else list(shape = NA_real_, scale = NA_real_)
+  val <- mpbutils::kernelSpreadCpp(
+    fromX = as.numeric(args$from[, "x"]), fromY = as.numeric(args$from[, "y"]),
+    toX = as.numeric(args$to[, "x"]), toY = as.numeric(args$to[, "y"]),
+    fromXc = fromXYc[, "x"], fromYc = fromXYc[, "y"], toXc = toXYc[, "x"], toYc = toXYc[, "y"],
+    fromCell = as.integer(fromCell), toCell = as.integer(toCells),
+    fromWeight = as.numeric(terra::values(land, mat = FALSE)[fromCell]),
+    advX = rep_len(as.numeric(sin(radWindDir) * pAdvecMagTimesWindSpeed), length(fromCell)),
+    advY = rep_len(as.numeric(cos(radWindDir) * pAdvecMagTimesWindSpeed), length(fromCell)),
+    advect = advMag > 0, maxDistance = as.numeric(args$maxDistance),
+    shape = as.numeric(long$shape), scale = as.numeric(long$scale),
+    mixShort = if (mix) as.numeric(args$p_mixShort) else NA_real_,
+    shapeShort = as.numeric(short$shape), scaleShort = as.numeric(short$scale),
+    perCellShare = perCellShare, cellArea = as.numeric(args$cellArea), stayHome = stayHome)
+  cbind(args$to, val = val)
+}
 
 argsSetup <- function(to, from, toCells, fromCell, distanceFunction,
                       landscape, propPineRas, dispersalKernel,

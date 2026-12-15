@@ -27,7 +27,7 @@ defineModule(sim, list(
                   "PredictiveEcology/LandR@development (>= 1.0.7.9007)",
                   "parallelly",
                   "PredictiveEcology/pemisc@development (>= 0.0.3.9001)",
-                  "PredictiveEcology/mpbutils@fix/xt-boone-log-base (>= 0.1.3.9004)", "optimParallel", "purrr",
+                  "PredictiveEcology/mpbutils@feat/kernelSpreadCpp (>= 0.1.3.9005)", "optimParallel", "purrr",
                   "quickPlot", "raster", "RColorBrewer",
                   "PredictiveEcology/reproducible@AI (>= 2.1.2.9069)",
                   "PredictiveEcology/SpaDES.tools@development (>= 2.2.0.9013)",
