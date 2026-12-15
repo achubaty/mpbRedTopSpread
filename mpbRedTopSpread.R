@@ -116,7 +116,8 @@ defineModule(sim, list(
                     paste("Columns of Kevan's data (sim$pointsA), e.g. c('cold_tolerance', 'smi'). Each, standardized",
                           "over all cells and years, is added to log growth times a fitted coefficient",
                           "(p_growthCov_<name>, -3 to 3), using its value at the source cell in the year the brood",
-                          "flies (the next year). NA in the data counts as the mean. Kevan's data only.")),
+                          "flies (the next year). NA in the data counts as the mean. Elsewhere than Kevan's data,",
+                          "from sim$growthCovariateStacks (mpbClimateData's BioSIM 'cold_tolerance' and 'smi').")),
     defineParameter("immigration", "logical", FALSE, NA, NA,
                     paste("TRUE: fit immigrants from outside the study area, added to the kernel's dispersers from",
                           "inside it: a number of attacked trees (p_log10ImmigrantsPlus1 = log10(1 + trees); 0 is none)",
@@ -183,6 +184,10 @@ defineModule(sim, list(
     expectsInput("climateSuitabilityMaps", "SpatRaster",
                  paste("A time series of climatic suitablity RasterLayers,",
                        "each with prefix 'X' and the year, e.g., 'X2010'"), sourceURL = NA),
+    expectsInput("growthCovariateStacks", "list",
+                 paste("From mpbClimateData: a SpatRaster per growthCovariates value, layers X<year>. Used for",
+                       "growthCovariates when not fitting on Kevan's data."),
+                 sourceURL = NA),
     expectsInput("massAttacksStack", "SpatRaster",
                  "Historical MPB attack maps (number of red attacked trees).", sourceURL = NA),
     expectsInput("pineMap", "RasterLayer",
@@ -734,8 +739,13 @@ Init <- function(sim) {
   }
   ),
   by = "layerName"]
-  if (!all(is.na(P(sim)$growthCovariates)) && is.null(mod$growthCovDT))
-    stop("growthCovariates needs Kevan's data (sim$pointsA), which has the covariates per cell and year")
+  if (!all(is.na(P(sim)$growthCovariates)) && is.null(mod$growthCovDT)) {
+    if (is.null(sim$growthCovariateStacks))
+      stop("growthCovariates needs Kevan's data (sim$pointsA) or sim$growthCovariateStacks (mpbClimateData's ",
+           "growthCovariates parameter)")
+    mod$growthCovDT <- growthCovariatesFromStacks(sim$growthCovariateStacks, P(sim)$growthCovariates,
+                                                  sim$massAttacksStack)
+  }
   if (!is.null(mod$growthCovDT)) sim$massAttacksDT <- addGrowthCovariates(sim$massAttacksDT, mod$growthCovDT)
   if (!is.null(mod$controlledStack))
     sim$massAttacksDT[, CONTROLLED := {
@@ -2528,6 +2538,28 @@ growthCovariatesDT <- function(k, covs, rasTemplate, crsTo) {
   cd <- data.table(pixel = terra::cellFromXY(rasTemplate, xy), year = as.integer(k$year),
                    as.data.frame(k)[, covs, drop = FALSE])
   cd <- cd[!is.na(pixel), lapply(.SD, mean, na.rm = TRUE), by = c("pixel", "year"), .SDcols = covs]
+  standardizeGrowthCovariates(cd, covs)
+}
+
+## growthCovariatesDT, from mpbClimateData's sim$growthCovariateStacks (layers X<year>, BioSIM's year, which is
+## Kevan's year) instead of Kevan's data: for study areas other than Kevan's. Each stack is averaged onto
+## rasTemplate (the fit's grid).
+growthCovariatesFromStacks <- function(stacks, covs, rasTemplate) {
+  if (!length(covs) || all(is.na(covs))) return(NULL)
+  miss <- setdiff(covs, names(stacks))
+  if (length(miss)) stop("growthCovariates not in sim$growthCovariateStacks: ", paste(miss, collapse = ", "),
+                         "; set mpbClimateData's growthCovariates parameter to the same values")
+  cd <- Reduce(function(a, b) merge(a, b, by = c("pixel", "year")), lapply(covs, function(cv) {
+    v <- as.data.table(terra::values(terra::resample(stacks[[cv]], rasTemplate, method = "average")))
+    v[, pixel := .I]
+    v <- melt(v, id.vars = "pixel", variable.name = "layer", value.name = cv, na.rm = TRUE)
+    v[, year := as.integer(sub("^X", "", layer))][, layer := NULL][]
+  }))
+  standardizeGrowthCovariates(cd, covs)
+}
+
+## Standardizes each covariate over all pixels and years; keys each year's value by the previous (source) year
+standardizeGrowthCovariates <- function(cd, covs) {
   for (cv in covs) set(cd, NULL, cv, as.numeric(scale(cd[[cv]])))
   setnames(cd, covs, paste0("COV_", covs))
   cd[, layerName := paste0("X", year - 1L)][, year := NULL][]
