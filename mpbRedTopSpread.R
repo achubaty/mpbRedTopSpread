@@ -113,11 +113,17 @@ defineModule(sim, list(
                     paste("TRUE: fit the share of a cell's dispersers that stay in it (p_stayHome, 0 to 1), the rest",
                           "spread by the kernel. likelihoodCells = 'allPine' only.")),
     defineParameter("growthCovariates", "character", NA_character_, NA, NA,
-                    paste("Columns of Kevan's data (sim$pointsA), e.g. c('cold_tolerance', 'smi'). Each, standardized",
-                          "over all cells and years, is added to log growth times a fitted coefficient",
+                    paste("Columns of Kevan's data (sim$pointsA), e.g. c('cold_tolerance', 'smi'). Each, rescaled by",
+                          "growthCovariateScaling, is added to log growth times a fitted coefficient",
                           "(p_growthCov_<name>, -3 to 3), using its value at the source cell in the year the brood",
-                          "flies (the next year). NA in the data counts as the mean. Elsewhere than Kevan's data,",
+                          "flies (the next year). NA in the data counts as the centre. Elsewhere than Kevan's data,",
                           "from sim$growthCovariateStacks (mpbClimateData's BioSIM 'cold_tolerance' and 'smi').")),
+    defineParameter("growthCovariateScaling", "list",
+                    list(cold_tolerance = c(centre = 30, scale = 20), smi = c(centre = 85, scale = 10)), NA, NA,
+                    paste("Fixed rescaling of each growthCovariates value, (x - centre) / scale, the same in every",
+                          "fit, study area and forecast year, so a fitted coefficient applies to new data. The",
+                          "defaults are near the mean and SD of Kevan's data (cold_tolerance: % of larvae surviving",
+                          "the winter, mean 29, SD 21; smi: mean 87, SD 12).")),
     defineParameter("immigration", "logical", FALSE, NA, NA,
                     paste("TRUE: fit immigrants from outside the study area, added to the kernel's dispersers from",
                           "inside it: a number of attacked trees (p_log10ImmigrantsPlus1 = log10(1 + trees); 0 is none)",
@@ -143,9 +149,11 @@ defineModule(sim, list(
                           "the number of workers the cluster gets (fewer when cores or memory are short).")),
     defineParameter("itermax", "numeric", 1000, 1, NA,
                     "The most DEoptim generations per fit; deoptimConvergence usually stops it sooner."),
-    defineParameter("deoptimConvergence", "list", list(window = 100, minGenerations = 150), NA, NA,
-                    paste("Early stop for each fit, as clusters::DEoptimIterative's `convergence`: stop when the",
-                          "population median has not improved over `window` generations, after `minGenerations`.")),
+    defineParameter("deoptimConvergence", "list", NULL, NA, NA,
+                    paste("Early stop for each fit, as clusters::DEoptimIterative's `convergence` (a list with any of",
+                          "`window`, `minGenerations`, `se`, `sdChange`; see clusters::deoptimConvergence()). NULL,",
+                          "as in fireSense_spreadFit: the clusters.deoptimConvergence* options, else clusters' defaults",
+                          "(window 300, minGenerations 350, se 1, sdChange 0.1).")),
     defineParameter("windowsToFit", "character", NA_character_, NA, NA,
                     "Training windows to fit, e.g. 'X2009_X2010'; NA fits them all."),
     defineParameter("omitTransitions", "character", NA_character_, NA, NA,
@@ -718,7 +726,8 @@ Init <- function(sim) {
     mod$controlledStack <- stacks$controlledStack
     stacks$controlledStack <- NULL
     list2env(stacks, envir(sim))
-    mod$growthCovDT <- growthCovariatesDT(k, P(sim)$growthCovariates, rasTemplate, terra::crs(sim$pineMap))
+    mod$growthCovDT <- growthCovariatesDT(k, P(sim)$growthCovariates, rasTemplate, terra::crs(sim$pineMap),
+                                          P(sim)$growthCovariateScaling)
 
   }
 
@@ -744,7 +753,7 @@ Init <- function(sim) {
       stop("growthCovariates needs Kevan's data (sim$pointsA) or sim$growthCovariateStacks (mpbClimateData's ",
            "growthCovariates parameter)")
     mod$growthCovDT <- growthCovariatesFromStacks(sim$growthCovariateStacks, P(sim)$growthCovariates,
-                                                  sim$massAttacksStack)
+                                                  sim$massAttacksStack, P(sim)$growthCovariateScaling)
   }
   if (!is.null(mod$growthCovDT)) sim$massAttacksDT <- addGrowthCovariates(sim$massAttacksDT, mod$growthCovDT)
   if (!is.null(mod$controlledStack))
@@ -2530,7 +2539,7 @@ hostCumAttacks <- function(massAttacksDT, colNameForPrediction = "ATKTREES") {
 ## The fit and prediction both use this, so they agree.
 ## growthCovariates: each covariate's standardized value per pixel, keyed by the SOURCE year's layerName (the
 ## value is the next year's: the year the brood flies). NULL when none are asked for.
-growthCovariatesDT <- function(k, covs, rasTemplate, crsTo) {
+growthCovariatesDT <- function(k, covs, rasTemplate, crsTo, scaling) {
   if (!length(covs) || all(is.na(covs))) return(NULL)
   miss <- setdiff(covs, names(k))
   if (length(miss)) stop("growthCovariates not in Kevan's data: ", paste(miss, collapse = ", "))
@@ -2538,13 +2547,13 @@ growthCovariatesDT <- function(k, covs, rasTemplate, crsTo) {
   cd <- data.table(pixel = terra::cellFromXY(rasTemplate, xy), year = as.integer(k$year),
                    as.data.frame(k)[, covs, drop = FALSE])
   cd <- cd[!is.na(pixel), lapply(.SD, mean, na.rm = TRUE), by = c("pixel", "year"), .SDcols = covs]
-  standardizeGrowthCovariates(cd, covs)
+  standardizeGrowthCovariates(cd, covs, scaling)
 }
 
 ## growthCovariatesDT, from mpbClimateData's sim$growthCovariateStacks (layers X<year>, BioSIM's year, which is
 ## Kevan's year) instead of Kevan's data: for study areas other than Kevan's. Each stack is averaged onto
 ## rasTemplate (the fit's grid).
-growthCovariatesFromStacks <- function(stacks, covs, rasTemplate) {
+growthCovariatesFromStacks <- function(stacks, covs, rasTemplate, scaling) {
   if (!length(covs) || all(is.na(covs))) return(NULL)
   miss <- setdiff(covs, names(stacks))
   if (length(miss)) stop("growthCovariates not in sim$growthCovariateStacks: ", paste(miss, collapse = ", "),
@@ -2555,17 +2564,20 @@ growthCovariatesFromStacks <- function(stacks, covs, rasTemplate) {
     v <- melt(v, id.vars = "pixel", variable.name = "layer", value.name = cv, na.rm = TRUE)
     v[, year := as.integer(sub("^X", "", layer))][, layer := NULL][]
   }))
-  standardizeGrowthCovariates(cd, covs)
+  standardizeGrowthCovariates(cd, covs, scaling)
 }
 
-## Standardizes each covariate over all pixels and years; keys each year's value by the previous (source) year
-standardizeGrowthCovariates <- function(cd, covs) {
-  for (cv in covs) set(cd, NULL, cv, as.numeric(scale(cd[[cv]])))
+## Rescales each covariate by the fixed growthCovariateScaling, not by the data, so the same value means the
+## same in every fit and forecast; keys each year's value by the previous (source) year
+standardizeGrowthCovariates <- function(cd, covs, scaling) {
+  miss <- setdiff(covs, names(scaling))
+  if (length(miss)) stop("growthCovariateScaling has no centre and scale for: ", paste(miss, collapse = ", "))
+  for (cv in covs) set(cd, NULL, cv, (cd[[cv]] - scaling[[cv]][["centre"]]) / scaling[[cv]][["scale"]])
   setnames(cd, covs, paste0("COV_", covs))
   cd[, layerName := paste0("X", year - 1L)][, year := NULL][]
 }
 
-## Adds growthCovDT's COV_ columns to `dt` by pixel and layerName; a missing value is 0 (the mean)
+## Adds growthCovDT's COV_ columns to `dt` by pixel and layerName; a missing value is 0 (the centre)
 addGrowthCovariates <- function(dt, growthCovDT) {
   cols <- grep("^COV_", names(growthCovDT), value = TRUE)
   v <- growthCovDT[dt, on = c("pixel", "layerName"), mget(cols)]
