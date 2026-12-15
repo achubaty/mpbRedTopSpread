@@ -22,7 +22,7 @@ defineModule(sim, list(
                   "CircStats", "data.table", "DEoptim", "EnvStats",
                   "gamlss", "ggplot2", "gt",
                   "KevanRastello/MPBforecasting@main",
-                  "PredictiveEcology/clusters@development (>= 0.0.99)",
+                  "PredictiveEcology/clusters@development (>= 0.0.101)",
                   "PredictiveEcology/SpaDES.core@box (>= 2.1.8.9010)",
                   "PredictiveEcology/LandR@development (>= 1.0.7.9007)",
                   "parallelly",
