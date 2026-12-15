@@ -27,7 +27,8 @@ defineModule(sim, list(
                   "PredictiveEcology/LandR@development (>= 1.0.7.9007)",
                   "parallelly",
                   "PredictiveEcology/pemisc@development (>= 0.0.3.9001)",
-                  "PredictiveEcology/mpbutils@development (>= 0.1.3.9005)", "optimParallel", "purrr",
+                  "PredictiveEcology/mpbutils@development (>= 0.1.3.9005)",
+                 "PredictiveEcology/spreadEmulator@feat/noReplicates (>= 0.0.1.9000)", "optimParallel", "purrr",
                   "quickPlot", "raster", "RColorBrewer",
                   "PredictiveEcology/reproducible@AI (>= 2.1.2.9069)",
                   "PredictiveEcology/SpaDES.tools@development (>= 2.2.0.9013)",
@@ -125,6 +126,15 @@ defineModule(sim, list(
                     paste("Run names (folders under the outputs folder) whose best fit for the same window starts",
                           "DEoptim's population, mapped onto this model (no immigrants; a single Weibull as",
                           "mixWeibull's long part alone), so a nested model's optimum is in it from the start.")),
+    defineParameter("initialPopMethod", "character", "random", NA, NA,
+                    paste("Where DEoptim's starting population comes from (after any seedFits members): 'random',",
+                          "uniform draws between lower and upper; 'emulator', good, spread-out sets found by a",
+                          "Gaussian-process emulator search of the objective (spreadEmulator::emulateObjective(), as",
+                          "fireSense_spreadFit's), on the fit's cluster: about 1,000-1,600 evaluations.")),
+    defineParameter("emulatorControl", "list", list(replicates = FALSE), NA, NA,
+                    paste("Settings of the emulator search (initialPopMethod = 'emulator'); what is missing comes",
+                          "from spreadEmulator::emulatorDefaults(). replicates = FALSE: the objective has no random",
+                          "draws, so a set is never evaluated twice.")),
     defineParameter("fitSeed", "integer", NA, NA, NA,
                     "Random seed for each window's starting population and DEoptim; NA: not set."),
     defineParameter("nCoresNeeded", "integer", 30L, 4L, NA,
@@ -1583,6 +1593,12 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
 
       # This is customized to work on both Linux and Windows
       control <- clusters:::controlSet(control)
+      if (identical(params$initialPopMethod, "emulator"))
+        control$initialpop <- emulatorInitialpop(control$cl, lower, upper, seeds = if (length(seedMembers)) seeds,
+                                                 params = params, quotedSpread = quotedSpread,
+                                                 objFunInner = objFunInner)
+      else if (!identical(params$initialPopMethod, "random"))
+        stop("initialPopMethod must be 'random' or 'emulator'; got ", params$initialPopMethod, call. = FALSE)
 
       # send objects to .GlobalEnv where the objFun will look for them
       list2env(mget(objsToExport), envir = .GlobalEnv)
@@ -1622,6 +1638,38 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
       }
   }
   return(DEout)
+}
+
+#' DEoptim's starting population from the emulator search
+#'
+#' `spreadEmulator::emulateObjective()` on the fit's cluster: each batch is one evaluation per worker, load-balanced
+#' (an evaluation takes seconds to minutes, depending on the parameters). A set the objective cannot evaluate (an
+#' error) is `NA`, which the emulator treats as its worst value; a refused set is `Inf`, the same.
+#'
+#' @param cl the fit's cluster.
+#' @param lower,upper the bounds, named.
+#' @param seeds matrix or `NULL`; the seedFits members, kept first.
+#' @param params the module's parameters (`initialPopMethod`, `emulatorControl`, `fitSeed`).
+#' @param quotedSpread,objFunInner as for `objFun()`.
+#' @return a matrix: the seeds, then the emulator's points, `length(cl)` rows (columns `names(lower)`).
+emulatorInitialpop <- function(cl, lower, upper, seeds, params, quotedSpread, objFunInner) {
+  NP <- length(cl)
+  evaluate <- function(P, seed) {
+    out <- parallel::clusterApplyLB(cl, asplit(P, 1L), function(p, fn, quotedSpread, objFunInner)
+      tryCatch(fn(p = p, quotedSpread = quotedSpread, objFunInner = objFunInner), error = function(e) NA_real_),
+      fn = objFun, quotedSpread = quotedSpread, objFunInner = objFunInner)
+    as.numeric(unlist(out))
+  }
+  ctl <- utils::modifyList(params$emulatorControl, list(batchSize = NP))
+  message("mpbRedTopSpread: emulator search for the starting population (", length(lower), " parameters, ", NP,
+          " workers)")
+  emu <- spreadEmulator::emulateObjective(evaluate, lower, upper, NP = NP, control = ctl,
+                                          seed = if (is.na(params$fitSeed)) 1L else params$fitSeed)
+  message("mpbRedTopSpread: emulator done: ", nrow(emu$evals), " evaluations; best ", signif(min(emu$objFunVal), 8),
+          " (", emu$stopReason, ")")
+  pop <- rbind(seeds, emu$pop)[seq_len(NP), , drop = FALSE]
+  colnames(pop) <- names(lower)
+  pop
 }
 
 #' Each `runs`' best parameters for the window `start`_`end` (its latest DE file), named
