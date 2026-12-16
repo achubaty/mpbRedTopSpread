@@ -1543,9 +1543,13 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
   names(lower) <- names(p)
   names(upper) <- names(p)
   initialpop <- NULL
-  if (length(seedMembers)) {
+  ## With fitSeed, the population is drawn here even with no seed members: clusters' per-generation cache
+  ## key holds the starting population, not the seed, so a population left for DEoptim to draw (NULL) gave
+  ## every seed the same key, and seed 2 replayed seed 1's fit (2010-2011, which no seedFits run has).
+  if (length(seedMembers) || !is.na(params$fitSeed)) {
     ## the seeded members first, then random ones: clusterSetup keeps the first NP rows (one per worker)
-    seeds <- do.call(rbind, lapply(seedMembers, nestedMember, target = names(p), lower = lower, upper = upper))
+    seeds <- if (length(seedMembers))
+      do.call(rbind, lapply(seedMembers, nestedMember, target = names(p), lower = lower, upper = upper))
     initialpop <- rbind(seeds, t(replicate(max(200, params$nCoresNeeded), runif(length(p), lower, upper))))
     colnames(initialpop) <- names(p)
   }
