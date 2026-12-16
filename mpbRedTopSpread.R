@@ -30,7 +30,7 @@ defineModule(sim, list(
                   "PredictiveEcology/mpbutils@development (>= 0.1.3.9005)",
                  "PredictiveEcology/spreadEmulator@development (>= 0.0.1.9000)", "optimParallel", "purrr",
                   "quickPlot", "raster", "RColorBrewer",
-                  "PredictiveEcology/reproducible@AI (>= 2.1.2.9069)",
+                  "PredictiveEcology/reproducible@development (>= 3.3.0.9004)", # 9004: no leaked lock fds (reproducible#729)
                   "PredictiveEcology/SpaDES.tools@development (>= 2.2.0.9013)",
                   "terra", "tmap"),
   parameters = rbind(
