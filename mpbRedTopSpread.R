@@ -85,6 +85,9 @@ defineModule(sim, list(
                     paste("The dispersion term for the Weibull dispersal kernel:",
                           "contributes to shape and scale parameters;",
                           "sqrt(variance(of the Weibull distribution))")),
+    defineParameter("pineAgeSource", "character", "SCANFI", NA, NA,
+                    paste("Stand age for pineMinAge on Kevan's data: 'SCANFI' (the map for pineAgeYear) or 'kevan'",
+                          "(his data's age column, each year's own; the pine map is their mean over years).")),
     defineParameter("pineAgeYear", "integer", 2010L, 1985L, 2025L,
                     "SCANFI (version 2) year of the stand age map for pineMinAge: 1985 to 2025, every 5 years."),
     defineParameter("pineMinAge", "numeric", 0, 0, NA,
@@ -701,6 +704,10 @@ Init <- function(sim) {
     k <- sim$pointsA
     MAXTREES <- P(sim)$stemsPerHaAvg * prod(res(sim$propPineRas)) / 100^2 ## TODO: round this?
     k$propPineRas <- k$pine_density/max(k$pine_density)
+    if (P(sim)$pineMinAge > 0 && identical(P(sim)$pineAgeSource, "kevan")) {
+      if (is.null(k$age)) stop("pineAgeSource = 'kevan' needs an age column in sim$pointsA")
+      k$propPineRas[which(k$age < P(sim)$pineMinAge)] <- 0
+    }
 
     yrs <- sort(unique(k$year))
     rasNames <- paste0("X", yrs)
@@ -738,7 +745,7 @@ Init <- function(sim) {
 
     # take the mean propPineRas because it isn't varying
     stacks[[objs[[2]]]] <- terra::mean( stacks[[objs[[2]]]])
-    if (P(sim)$pineMinAge > 0)
+    if (P(sim)$pineMinAge > 0 && identical(P(sim)$pineAgeSource, "SCANFI"))
       stacks$propPineRas <- dropYoungPine(stacks$propPineRas, P(sim)$pineMinAge, P(sim)$pineAgeYear,
                                           getOption("reproducible.destinationPath", dataPath(sim)))
 
