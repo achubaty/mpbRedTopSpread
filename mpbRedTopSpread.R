@@ -93,6 +93,10 @@ defineModule(sim, list(
     defineParameter("pineSpToUse", "character", c("Pinu_con" , "Pinu_ban"), NA, NA,
                     paste("The 1 or 2 or 3 pine species to use as possible host for MPB.",
                           "There are currently no differentiation by species")),
+    defineParameter("scoreTopN", "numeric", 1000, 1, NA,
+                    paste("validate: Kevan Rastello's management score (MPBforecasting::get_custom_metric), the",
+                          "percent of a forecast year's observed infestations in the scoreTopN cells with the",
+                          "highest forecast. Several values give one column each.")),
     defineParameter("stemsPerHaAvg", "integer", 1125L, NA, NA,
                     paste("The average number of pine stems per ha in the study area.",
                           "Taken from Whitehead & Russo (2005), Cooke & Carroll (2017).")),
@@ -246,6 +250,11 @@ defineModule(sim, list(
     createsOutput("validationExperiment", "data.table", "The collection of forecasting validation to run"),
     createsOutput("yearsAndLayerNames", "data.table", "Two columns: years, nams, which ",
                   "indicate which years are in the data and their names in the sim$massAttacksStack"),
+    createsOutput("forecastScores", "data.table",
+                  paste("validate: out-of-sample scores of each forecast (window x predicted year), also written",
+                        "to forecastScores_<.runName>.csv. area 'kevan': on Kevan Rastello's grid against his",
+                        "observed infestations; 'whole' (not fitting on his data): every study-area cell of the",
+                        "run's grid against the attacks it was fitted on.")),
     createsOutput("ROCList", "list", "") ## TODO: DESCRIPTION NEEDED
   )
 ))
@@ -1057,6 +1066,15 @@ Validate <- function(sim) {
   fn <- file.path(outputPath(sim), paste0("CCM_forecasts_", Par$.runName, ".csv"))
   data.table::fwrite(sim$forecastsForKevan, fn)
   message("Wrote ", NROW(sim$forecastsForKevan), " rows (", NROW(windows), " windows) to ", fn)
+
+  ## out of sample: no forecast year is in its window's fit
+  scores <- list(kevan = scoreForecasts(kevanForecastObs(sim$forecastsForKevan, sim$pointsA), Par$scoreTopN))
+  if (isFALSE(Par$useKevan))
+    scores$whole <- wholeAreaScores(forK, windows, sim$massAttacksStack, sim$rasterToMatch, Par$scoreTopN)
+  sim$forecastScores <- rbindlist(scores, idcol = "area", fill = TRUE)
+  fn <- file.path(outputPath(sim), paste0("forecastScores_", Par$.runName, ".csv"))
+  data.table::fwrite(sim$forecastScores, fn)
+  message("Wrote forecast scores (", paste(names(scores), collapse = ", "), ") to ", fn)
   return(invisible(sim))
   # We don't have any ForecastingHorizon of 5 or 10 because all the pine is gone
 
@@ -1746,17 +1764,69 @@ nestedMember <- function(src, target, lower, upper) {
 #' for attacked vs not attacked cells, Spearman correlation, and R2 of log1p(predicted) vs log1p(observed)
 #' (squared correlation, and 1 - SSE/SST, which also penalizes bias)
 fitMetrics <- function(predDT) {
-  predDT[, {
-    att <- obs > 0
-    r <- rank(pred); n1 <- as.numeric(sum(att)); n0 <- as.numeric(sum(!att))
-    lp <- log1p(pred); lo <- log1p(obs)
-    list(nCells = .N, nAttacked = sum(att), obsTotal = sum(obs), predTotal = sum(pred),
-         predZeroOnAttacked = sum(pred[att] == 0),
-         AUC = (sum(r[att]) - n1 * (n1 + 1) / 2) / (n1 * n0),
-         spearman = suppressWarnings(cor(pred, obs, method = "spearman")),
-         R2log1p = suppressWarnings(cor(lp, lo))^2,
-         NSElog1p = 1 - sum((lo - lp)^2) / sum((lo - mean(lo))^2))
-  }, by = "tEnd"]
+  predDT[, predObsMetrics(pred, obs), by = "tEnd"]
+}
+
+predObsMetrics <- function(pred, obs) {
+  att <- obs > 0
+  r <- rank(pred); n1 <- as.numeric(sum(att)); n0 <- as.numeric(sum(!att))
+  lp <- log1p(pred); lo <- log1p(obs)
+  list(nCells = length(pred), nAttacked = sum(att), obsTotal = sum(obs), predTotal = sum(pred),
+       predZeroOnAttacked = sum(pred[att] == 0),
+       AUC = (sum(r[att]) - n1 * (n1 + 1) / 2) / (n1 * n0),
+       spearman = suppressWarnings(cor(pred, obs, method = "spearman")),
+       R2log1p = suppressWarnings(cor(lp, lo))^2,
+       NSElog1p = 1 - sum((lo - lp)^2) / sum((lo - mean(lo))^2))
+}
+
+forecastWindowCols <- c("NYearsTraining", "StartTrainingYear", "EndTrainingYear", "PredictedYear", "ForecastHorizon")
+
+#' Out-of-sample scores per forecast (window x predicted year): `dt` has forecastWindowCols, `pred` and `obs`
+#' for every cell of the area scored (0 where none). fitMetrics()'s measures, plus Kevan Rastello's
+#' management score (MPBforecasting::get_custom_metric): the percent of the observed infestations that are
+#' in the `topN` cells with the highest forecast (ties in the order given), one column per value
+scoreForecasts <- function(dt, topN) {
+  dt[, {
+    o <- order(pred, decreasing = TRUE)
+    c(predObsMetrics(pred, obs),
+      setNames(lapply(topN, function(n) 100 * sum(obs[head(o, n)]) / sum(obs)), paste0("top", topN, "Pct")))
+  }, by = forecastWindowCols]
+}
+
+#' Kevan's grid: each forecast's CCM (all his cells) with his observed infestations in the predicted year.
+#' Forecast years his data do not have are dropped.
+kevanForecastObs <- function(forecastsForKevan, pointsA) {
+  k <- as.data.table(sf::st_drop_geometry(sf::st_as_sf(pointsA)))
+  obs <- k[, .(obs = sum(infestations, na.rm = TRUE)), by = .(CellID = cellID, PredictedYear = year)]
+  out <- obs[forecastsForKevan, on = c("CellID", "PredictedYear"), nomatch = NULL]
+  setnames(out, "CCM", "pred")
+  out[, c(forecastWindowCols, "CellID", "pred", "obs"), with = FALSE]
+}
+
+#' The run's own grid: every study-area cell (non-NA in rasterToMatch, aggregated to the fit's grid like
+#' massAttacksStack, so the same cells whatever the pine map), the forecast (0 where none) against the
+#' attacks fitted on (massAttacksStack). One forecast at a time; years with no attack layer are dropped.
+wholeAreaScores <- function(forK, windows, massAttacksStack, rasterToMatch, topN) {
+  if (!inherits(rasterToMatch, "SpatRaster")) rasterToMatch <- terra::rast(rasterToMatch) # rast(SpatRaster) drops values
+  inArea <- terra::not.na(rasterToMatch)
+  fact <- round(terra::res(massAttacksStack)[1] / terra::res(inArea)[1])
+  if (fact > 1) inArea <- terra::aggregate(inArea, fact, fun = "max", na.rm = TRUE)
+  if (!isTRUE(terra::compareGeom(inArea, massAttacksStack, stopOnError = FALSE)))
+    stop("wholeAreaScores: rasterToMatch, aggregated, is not on massAttacksStack's grid")
+  cells <- which(terra::values(inArea, mat = FALSE) %in% 1)
+  w <- windows[paste0("X", PredictedYear) %in% names(massAttacksStack)]
+  rbindlist(lapply(seq_len(NROW(w)), function(i) {
+    win <- w[i]
+    pr <- forK[win, on = c("StartTrainingYear", "EndTrainingYear", "PredictedYear"), nomatch = NULL][
+      , .(pred = sum(CCM)), by = pixelName]
+    dt <- data.table(pixel = cells, obs = terra::values(massAttacksStack[[paste0("X", win$PredictedYear)]],
+                                                        mat = FALSE)[cells])
+    setnames(dt, "pixel", pixelName)
+    dt <- pr[dt, on = pixelName]
+    set(dt, which(is.na(dt$pred)), "pred", 0)
+    set(dt, which(is.na(dt$obs)), "obs", 0)
+    scoreForecasts(cbind(win[rep(1L, NROW(dt))], dt), topN)
+  }))
 }
 
 
