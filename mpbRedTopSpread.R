@@ -24,13 +24,14 @@ defineModule(sim, list(
                   "KevanRastello/MPBforecasting@main",
                   "PredictiveEcology/clusters@development (>= 0.0.101)",
                   "PredictiveEcology/SpaDES.core@box (>= 2.1.8.9010)",
+                  "PredictiveEcology/forestInputs@development",
                   "PredictiveEcology/LandR@development (>= 1.0.7.9007)",
                   "parallelly",
                   "PredictiveEcology/pemisc@development (>= 0.0.3.9001)",
                   "PredictiveEcology/mpbutils@development (>= 0.1.3.9005)",
                  "PredictiveEcology/spreadEmulator@development (>= 0.0.1.9000)", "optimParallel", "purrr",
                   "quickPlot", "raster", "RColorBrewer",
-                  "PredictiveEcology/reproducible@development (>= 3.3.0.9004)", # 9004: no leaked lock fds (reproducible#729)
+                  "PredictiveEcology/reproducible@development (>= 3.3.0.9006)", # 9004: no leaked lock fds (#729); 9006: url folder not doubled (#735)
                   "PredictiveEcology/SpaDES.tools@development (>= 2.2.0.9013)",
                   "terra", "tmap"),
   parameters = rbind(
@@ -84,6 +85,11 @@ defineModule(sim, list(
                     paste("The dispersion term for the Weibull dispersal kernel:",
                           "contributes to shape and scale parameters;",
                           "sqrt(variance(of the Weibull distribution))")),
+    defineParameter("pineAgeYear", "integer", 2010L, 1985L, 2025L,
+                    "SCANFI (version 2) year of the stand age map for pineMinAge: 1985 to 2025, every 5 years."),
+    defineParameter("pineMinAge", "numeric", 0, 0, NA,
+                    paste("On Kevan's data (useKevan NULL): pine in stands younger than this (years, SCANFI stand",
+                          "age for pineAgeYear) is no host. 0 uses no age map. Elsewhere mpbPine's pineMinAge does it.")),
     defineParameter("pineSpToUse", "character", c("Pinu_con" , "Pinu_ban"), NA, NA,
                     paste("The 1 or 2 or 3 pine species to use as possible host for MPB.",
                           "There are currently no differentiation by species")),
@@ -723,6 +729,9 @@ Init <- function(sim) {
 
     # take the mean propPineRas because it isn't varying
     stacks[[objs[[2]]]] <- terra::mean( stacks[[objs[[2]]]])
+    if (P(sim)$pineMinAge > 0)
+      stacks$propPineRas <- dropYoungPine(stacks$propPineRas, P(sim)$pineMinAge, P(sim)$pineAgeYear,
+                                          getOption("reproducible.destinationPath", dataPath(sim)))
 
     sim$windDirStack <- sim$windDirStack[[names(stacks$windSpeedStack)]]
     mod$controlledStack <- stacks$controlledStack
@@ -2661,4 +2670,12 @@ makeDEoptimFilename <- function(dirname, runName, start, end, stHere) {
   DEoutputFilenameNoTime <- file.path(dirname, paste0(paste("DE", runName, start, end, sep = "_")))
   DEoutputFilename <- paste0(paste(DEoutputFilenameNoTime, round(stHere, 0), sep = "_"), ".rds")
   list(filename = DEoutputFilename, filenameNoTime = DEoutputFilenameNoTime)
+}
+
+## Pine in stands younger than minAge (SCANFI stand age for ageYear, on the pine raster's grid) is no host
+dropYoungPine <- function(pine, minAge, ageYear, destinationPath) {
+  age <- forestInputs::prepInputsStandAgeMap(rasterToMatch = pine, dataSource = "SCANFI", dataYear = ageYear,
+                                             destinationPath = destinationPath)
+  pine[age < minAge] <- 0
+  pine
 }
