@@ -121,6 +121,10 @@ defineModule(sim, list(
                     paste("Prediction removes attacked trees from a pixel's host. The host, in the attack data's",
                           "units, is calibrated so a pixel attacked this many years in a row has none left: the",
                           "median of (total attacks / pine share) over the observed runs of that many years.")),
+    defineParameter("forecastHostDepletion", "logical", TRUE, NA, NA,
+                    paste("validate: FALSE forecasts with no pine removed by attacks, neither the observed years up",
+                          "to the forecast start nor the forecast years (outputs end in _noDepletion). The fit is",
+                          "unchanged.")),
     defineParameter("hostDepletion", "character", "fixed", NA, NA,
                     paste("'fixed': the host per ha comes from yearsToExhaustHost. 'fit': it is fitted with the",
                           "kernel (p_log10HostPerHa, attacks per ha of full pine in the attack data's units): the",
@@ -1031,7 +1035,8 @@ Validate <- function(sim) {
                             dig = digs, outputPath = outputPath(sim),
                             currentModule = currentModule(sim), objFunInner = objFunInner,
                             growthCovDT = mod$growthCovDT, suppression = suppression,
-                            kevanControl = kevanControl, areaRatio = areaRatio) |>
+                            kevanControl = kevanControl, areaRatio = areaRatio,
+                          hostDepletionOn = Par$forecastHostDepletion) |>
                  Cache(omitArgs = c("quotedSpread", "propPineRas", "massAttacksDT", "massAttacksStack",
                                     "windDirStack", "windSpeedStack", "climateSuitabilityMaps",
                                     "rasTemplate", "simEnvir"),
@@ -1102,12 +1107,13 @@ Validate <- function(sim) {
     scoresAll[[suppression]] <- rbindlist(scores, idcol = "area", fill = TRUE)
   }
   sim$forecastsForKevan <- rbindlist(forecastsAll, idcol = "Suppression")
-  fn <- file.path(outputPath(sim), paste0("CCM_forecasts_", Par$.runName, ".csv"))
+  outSuffix <- if (isFALSE(Par$forecastHostDepletion)) "_noDepletion" else "" # keeps the depleted outputs
+  fn <- file.path(outputPath(sim), paste0("CCM_forecasts_", Par$.runName, outSuffix, ".csv"))
   data.table::fwrite(sim$forecastsForKevan, fn)
   message("Wrote ", NROW(sim$forecastsForKevan), " rows (", NROW(windows), " windows x ",
           length(forecastsAll), " suppression scenarios) to ", fn)
   sim$forecastScores <- rbindlist(scoresAll, idcol = "Suppression")
-  fn <- file.path(outputPath(sim), paste0("forecastScores_", Par$.runName, ".csv"))
+  fn <- file.path(outputPath(sim), paste0("forecastScores_", Par$.runName, outSuffix, ".csv"))
   data.table::fwrite(sim$forecastScores, fn)
   message("Wrote forecast scores (", paste(names(scores), collapse = ", "), ") to ", fn)
   return(invisible(sim))
@@ -2449,7 +2455,7 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
                          growthData, HaPerPixel, .runName, maxDistance,
                          dispersalKernel, thresholdPineProportion, likelihoodCells, dig,
                          outputPath, currentModule, objFunInner, growthCovDT = NULL,
-                         suppression = "none", kevanControl = NULL, areaRatio = 1) {
+                         suppression = "none", kevanControl = NULL, areaRatio = 1, hostDepletionOn = TRUE) {
   DEout <- readRDS(file)
   maDTOrig <- copy(massAttacksDT)
   attackedTreesName <- colNameForPrediction
@@ -2484,7 +2490,8 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
   currentYear <- currentYearCh  |> as.integer()
   yrsToRm <- data.table(yrToRmPine = seq(earliestYear, currentYear))
   set(yrsToRm, NULL, "yrToRmPineCh", sapply(yrsToRm$yrToRmPine, grep, x = allNams, value = TRUE))
-  for (row in seq(NROW(yrsToRm)))  {
+  if (!hostDepletionOn) yrsToRm <- yrsToRm[0] # forecastHostDepletion = FALSE: no pine removed
+  for (row in seq_len(NROW(yrsToRm)))  {
     colsToKeep <- c("pixel", colNameForPrediction) # in massAttacksDT, it is singular -- pixel
     ## one observed year per pass (every pass used to remove all the years again)
     predNoZeros <- maDTOrig[layerName %in% yrsToRm$yrToRmPineCh[row], ..colsToKeep] # |> setNames(c(pixelName, attackedTreesName))
@@ -2550,7 +2557,7 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
     }
     rasTemplate <- terra::rast(massAttacksStack[[1]])
     rasTemplate <- setValues(rasTemplate, values = NA)
-    digs <- list(dig, tminus1Nam)
+    digs <- c(list(dig, tminus1Nam), if (!hostDepletionOn) "noHostDepletion") # propPineRas is omitted from the key
     if (endLabel == "X2012" && startLabel == "X2010") {
       # browser() # why is this objFunInner producing all zeros?
       # debug(objFunInner)
@@ -2584,14 +2591,16 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
     numBeetlesLostToDispersal <- sum(predNoZeros[[attackedTreesName]])
 
     # Remove pine trees i.e., they are dead
-    predNoZeros <- pinePropDecrease(hostPerHa, propPineRas, predNoZeros, attackedTreesName)
-    propPineRas[predNoZeros[[pixelName]]] <- predNoZeros[[pinePropNewName]]
+    if (hostDepletionOn) {
+      predNoZeros <- pinePropDecrease(hostPerHa, propPineRas, predNoZeros, attackedTreesName)
+      propPineRas[predNoZeros[[pixelName]]] <- predNoZeros[[pinePropNewName]]
+    }
 
     dt[[t1Nam]] <- pred
 
     if (isTRUE(attr(out, ".Cache")$newCache) || is.null(attr(out, ".Cache"))) {
       predOutFilename <- file.path(outputPath, currentModule, 'preds',
-                                   paste0(paste("pred", .runName, suppression, startLabel,
+                                   paste0(paste("pred", .runName, suppression, if (!hostDepletionOn) "noDepletion", startLabel,
                                                 endLabel, tail(predictYears, 1), t1Nam,
                                                 round(Sys.time(), 0), sep = "_"), ".rds"))
       messageColoured("Saving pred outputs to: ", predOutFilename, colour = "yellow")
