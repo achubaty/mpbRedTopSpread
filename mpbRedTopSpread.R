@@ -121,6 +121,10 @@ defineModule(sim, list(
                     paste("Prediction removes attacked trees from a pixel's host. The host, in the attack data's",
                           "units, is calibrated so a pixel attacked this many years in a row has none left: the",
                           "median of (total attacks / pine share) over the observed runs of that many years.")),
+    defineParameter("growthNeighbourhood", "integer", 1L, 1L, NA,
+                    paste("Boone2011fit growth: the per-capita rate (Allee effect, crowding) is set by the mean",
+                          "dispersers over the n x n cells around each cell (odd n; 3 is the 8 neighbours and itself),",
+                          "not by the cell's own; the cell's own dispersers multiply it. 1: the cell's own.")),
     defineParameter("forecastHostDepletion", "logical", TRUE, NA, NA,
                     paste("validate: FALSE forecasts with no pine removed by attacks, neither the observed years up",
                           "to the forecast start nor the forecast years (outputs end in _noDepletion). The fit is",
@@ -800,6 +804,9 @@ Init <- function(sim) {
       pmin(ifelse(is.na(v), 0, v), ATKTREES)
     }, by = "layerName"]
 
+  if (P(sim)$growthNeighbourhood > 1)
+    sim$massAttacksDT <- neighbourhoodDispersers(sim$massAttacksDT, sim$massAttacksStack[[1]], P(sim)$growthNeighbourhood)
+
   sim$predictedDT <- sim$massAttacksDT[0]
 
   ## growth data
@@ -1036,7 +1043,8 @@ Validate <- function(sim) {
                             currentModule = currentModule(sim), objFunInner = objFunInner,
                             growthCovDT = mod$growthCovDT, suppression = suppression,
                             kevanControl = kevanControl, areaRatio = areaRatio,
-                          hostDepletionOn = Par$forecastHostDepletion) |>
+                          hostDepletionOn = Par$forecastHostDepletion,
+                          growthNeighbourhood = Par$growthNeighbourhood) |>
                  Cache(omitArgs = c("quotedSpread", "propPineRas", "massAttacksDT", "massAttacksStack",
                                     "windDirStack", "windSpeedStack", "climateSuitabilityMaps",
                                     "rasTemplate", "simEnvir"),
@@ -1983,7 +1991,9 @@ grow <- function(massAttacksDT, dataset, HaPerPixel, growthData, p = NULL, pIdx 
     ## fitted with the kernel: unknown until p is
     if (is.null(p)) massAttacksDT[, greenTreesYr_t := NA_real_] else if (identical(dataset, "Ricker"))
       massAttacksDT[has, greenTreesYr_t := rickerGrowth(dispersers[has], CLIMATE, HaPerPixel, p)] else
-      massAttacksDT[has, greenTreesYr_t := booneFitGrowth(dispersers[has], CLIMATE, HaPerPixel, growthData, p)]
+      massAttacksDT[has, greenTreesYr_t := booneFitGrowth(dispersers[has], CLIMATE, HaPerPixel, growthData, p,
+                                                          density = if ("NBDISP" %in% names(massAttacksDT))
+                                                            NBDISP else dispersers[has])]
   } else {
     massAttacksDT[has, greenTreesYr_t := xt(dispersers[has], CLIMATE, dataset,
                                             HaPerPixel, growthData)]
@@ -2005,11 +2015,13 @@ rickerGrowth <- function(dispersers, climate, HaPerPixel, p) {
 }
 
 #' Calibrated Boone (2011) growth: the 'Boone2011' curve of mpbutils::xt(), on a fitted density scale and shifted
+#' @param density The dispersers per cell that set the per-capita growth (Allee effect and crowding): the cell's
+#'   own, or growthNeighbourhood's mean over the cells around it (column NBDISP); each cell's own dispersers multiply it.
 #' @param p The fitted parameters; the last 2 are p_booneLog10Scale (the curve's trees/ha = 10^it * the data's)
 #'   and p_booneShift (added to log(R)). With both 0 this is xt(dispersers, climate, "Boone2011", HaPerPixel, growthData).
-booneFitGrowth <- function(dispersers, climate, HaPerPixel, growthData, p) {
+booneFitGrowth <- function(dispersers, climate, HaPerPixel, growthData, p, density = dispersers) {
   gp <- tail(as.vector(p), 2)
-  N <- 10^gp[1] * dispersers / HaPerPixel
+  N <- 10^gp[1] * density / HaPerPixel
   dispersers * exp(mpbutils::growthFunction(log(N), climate, "Boone2011", growthData) + gp[2])
 }
 
@@ -2455,7 +2467,8 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
                          growthData, HaPerPixel, .runName, maxDistance,
                          dispersalKernel, thresholdPineProportion, likelihoodCells, dig,
                          outputPath, currentModule, objFunInner, growthCovDT = NULL,
-                         suppression = "none", kevanControl = NULL, areaRatio = 1, hostDepletionOn = TRUE) {
+                         suppression = "none", kevanControl = NULL, areaRatio = 1, hostDepletionOn = TRUE,
+                         growthNeighbourhood = 1L) {
   DEout <- readRDS(file)
   maDTOrig <- copy(massAttacksDT)
   attackedTreesName <- colNameForPrediction
@@ -2535,6 +2548,7 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
     # messageColoured("Starting with fit using:", startLabel, " to ", endLabel,
     #                 ", predict: ", tail(predictYears, 1), ", on: ", t1Nam, colour = "green")
 
+    if (growthNeighbourhood > 1) maDT <- neighbourhoodDispersers(maDT, massAttacksStack[[1]], growthNeighbourhood)
     massAttacksDT_t0_1Yr <- growPredict(maDT,
                                             # sim$predictedDT,
                                             # growYearLabel,
@@ -2641,6 +2655,24 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
 }
 
 
+
+## growthNeighbourhood: each cell's mean dispersers (attacks less controlled) over the n x n cells around it, per
+## layer, in column NBDISP; Boone2011fit growth takes its per-capita rate at that density. In Kevan's data, at the same
+## attacks in a cell, next year's attacks rise with the 3 x 3 mean (cells with 3-5: 3.0 with an empty neighbourhood
+## to 18.7 with a mean over 30), and an isolated cell does not die out as Boone's Allee effect would have it.
+neighbourhoodDispersers <- function(dt, rasTemplate, n) {
+  disp <- if ("CONTROLLED" %in% names(dt)) dt$ATKTREES - dt$CONTROLLED else dt$ATKTREES
+  nb <- numeric(NROW(dt))
+  r0 <- terra::rast(rasTemplate, nlyrs = 1)
+  for (ln in unique(dt$layerName)) {
+    i <- which(dt$layerName == ln)
+    r <- terra::init(r0, 0)
+    r[dt$pixel[i]] <- disp[i]
+    nb[i] <- terra::focal(r, w = n, fun = "mean", na.rm = TRUE)[dt$pixel[i]][[1]]
+  }
+  set(dt, NULL, "NBDISP", nb)
+  dt
+}
 
 ## Simulated suppression: the nTreat cells with the most attacks have propTreat of them controlled
 treatLargest <- function(dt, nTreat, propTreat) {
