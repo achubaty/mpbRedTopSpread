@@ -100,6 +100,13 @@ defineModule(sim, list(
                     paste("validate: Kevan Rastello's management score (MPBforecasting::get_custom_metric), the",
                           "percent of a forecast year's observed infestations in the scoreTopN cells with the",
                           "highest forecast. Several values give one column each.")),
+    defineParameter("suppressionScenarios", "character", c("none", "treatLargest"), NA, NA,
+                    paste("validate: each fitted window is forecast once per scenario (column Suppression in its",
+                          "outputs). 'none': no control in forecast years. 'treatLargest': each forecast year the",
+                          "most-attacked cells have part of their attacks controlled (no beetles from them): the",
+                          "number of cells is the mean of Kevan's treated cells per year in the window's own years,",
+                          "scaled by study area; the part is the mean controlled share of his treated cells in",
+                          "those years. Kevan's area keeps its observed control in the forecast start year.")),
     defineParameter("stemsPerHaAvg", "integer", 1125L, NA, NA,
                     paste("The average number of pine stems per ha in the study area.",
                           "Taken from Whitehead & Russo (2005), Cooke & Carroll (2017).")),
@@ -982,103 +989,124 @@ Validate <- function(sim) {
   pprCoarse <- project(ppr, sim$propPineRas, method = "bilinear")
   #}
 
-  outs <- parFun(rownum = seq_len(NROW(veShort)),
-           function(rownum) {
-             list2env(veShort[rownum,], environment()) # startLabel, endLabel, file, PredictedYear, StartTrainingYear, EndTrainingYear
-             # Sys.sleep(runif(1, 0, 10)) # for parallel runs
+  ## Kevan's control records, for simulated suppression (predictInner): per year, the cells with any control and
+  ## the sum of their controlled share. areaRatio converts his treated cells to this run's cells per study area
+  ## (his grid is 500 m, 0.25 km2 a cell); 1 on his own data.
+  k <- as.data.table(sf::st_drop_geometry(sf::st_as_sf(sim$pointsA)))
+  kevanControl <- k[, .(treatedCells = sum(controlled > 0, na.rm = TRUE),
+                        sumProp = sum(pmin(controlled / infestations, 1)[controlled > 0], na.rm = TRUE)), by = year]
+  areaRatio <- if (isFALSE(Par$useKevan)) {
+    studyKm2 <- sum(!is.na(terra::values(sim$rasterToMatch, mat = FALSE))) * prod(terra::res(sim$rasterToMatch)) / 1e6
+    cellKm2 <- prod(terra::res(sim$massAttacksStack)) / 1e6
+    studyKm2 / (uniqueN(k$cellID) * 0.25) * 0.25 / cellKm2
+  } else 1
 
-             # function(startLabel, endLabel, file, PredictedYear, StartTrainingYear, EndTrainingYear) {
-             predictInner(file, objsToExport, simLs = ls(sim), simEnvir = envir(sim),
-                          EndTrainingYear = EndTrainingYear, PredictedYear = PredictedYear,
-                          StartTrainingYear = StartTrainingYear, endLabel = endLabel, startLabel = startLabel,
-                          massAttacksDT = sim$massAttacksDT, massAttacksStack = sim$massAttacksStack,
-                          quotedSpread = quotedSpread, # windStacksDig = windStacksDig,
-                          hostPerHa = hostPerHa,
-                          pIdx = paramIndex(Par$dispersalKernel, Par),
-                          windDirStack = sim$windDirStack, windSpeedStack = sim$windSpeedStack,
-                          propPineRas = sim$propPineRas, climateSuitabilityMaps = sim$climateSuitabilityMaps,
-                          thresholdAttackTreesMinDetectable = sim$thresholdAttackTreesMinDetectable,
-                          colNameForPrediction = Par$colNameForPrediction,
-                          growDataset = Par$dataset,
-                          growthData = mod$growthData,
-                          HaPerPixel = mod$HaPerPixel,
-                          .runName = Par$.runName, maxDistance = Par$maxDistance,
-                          dispersalKernel = Par$dispersalKernel,
-                          thresholdPineProportion = Par$thresholdPineProportion,
-                          likelihoodCells = Par$likelihoodCells,
-                          dig = digs, outputPath = outputPath(sim),
-                          currentModule = currentModule(sim), objFunInner = objFunInner,
-                          growthCovDT = mod$growthCovDT) |>
-               Cache(omitArgs = c("quotedSpread", "propPineRas", "massAttacksDT", "massAttacksStack",
-                                  "windDirStack", "windSpeedStack", "climateSuitabilityMaps",
-                                  "rasTemplate", "simEnvir"),
-                     .cacheExtra = digs,
-                     .functionName = paste("predictInner", StartTrainingYear, EndTrainingYear, PredictedYear, sep = "_"))
-             # }
-           }, SIMPLIFY = FALSE) # each element is a list of per-year tables; simplifying drops that level when all have one year
-  names(outs) <- veShort$file
+  forecastsAll <- list()
+  scoresAll <- list()
+  for (suppression in Par$suppressionScenarios) {
+    outs <- parFun(rownum = seq_len(NROW(veShort)),
+             function(rownum) {
+               list2env(veShort[rownum,], environment()) # startLabel, endLabel, file, PredictedYear, StartTrainingYear, EndTrainingYear
+               # Sys.sleep(runif(1, 0, 10)) # for parallel runs
 
-  res <- rbindlist(lapply(outs, rbindlist, idcol = "predictYear"), idcol = "file")
+               # function(startLabel, endLabel, file, PredictedYear, StartTrainingYear, EndTrainingYear) {
+               predictInner(file, objsToExport, simLs = ls(sim), simEnvir = envir(sim),
+                            EndTrainingYear = EndTrainingYear, PredictedYear = PredictedYear,
+                            StartTrainingYear = StartTrainingYear, endLabel = endLabel, startLabel = startLabel,
+                            massAttacksDT = sim$massAttacksDT, massAttacksStack = sim$massAttacksStack,
+                            quotedSpread = quotedSpread, # windStacksDig = windStacksDig,
+                            hostPerHa = hostPerHa,
+                            pIdx = paramIndex(Par$dispersalKernel, Par),
+                            windDirStack = sim$windDirStack, windSpeedStack = sim$windSpeedStack,
+                            propPineRas = sim$propPineRas, climateSuitabilityMaps = sim$climateSuitabilityMaps,
+                            thresholdAttackTreesMinDetectable = sim$thresholdAttackTreesMinDetectable,
+                            colNameForPrediction = Par$colNameForPrediction,
+                            growDataset = Par$dataset,
+                            growthData = mod$growthData,
+                            HaPerPixel = mod$HaPerPixel,
+                            .runName = Par$.runName, maxDistance = Par$maxDistance,
+                            dispersalKernel = Par$dispersalKernel,
+                            thresholdPineProportion = Par$thresholdPineProportion,
+                            likelihoodCells = Par$likelihoodCells,
+                            dig = digs, outputPath = outputPath(sim),
+                            currentModule = currentModule(sim), objFunInner = objFunInner,
+                            growthCovDT = mod$growthCovDT, suppression = suppression,
+                            kevanControl = kevanControl, areaRatio = areaRatio) |>
+                 Cache(omitArgs = c("quotedSpread", "propPineRas", "massAttacksDT", "massAttacksStack",
+                                    "windDirStack", "windSpeedStack", "climateSuitabilityMaps",
+                                    "rasTemplate", "simEnvir"),
+                       .cacheExtra = digs,
+                       .functionName = paste("predictInner", suppression, StartTrainingYear, EndTrainingYear, PredictedYear, sep = "_"))
+               # }
+             }, SIMPLIFY = FALSE) # each element is a list of per-year tables; simplifying drops that level when all have one year
+    names(outs) <- veShort$file
 
-  # Summary by sequence (file)
-  summ <- res[, .(outbreakSize = sum(ATKTREES)), by = c("predictYear", "file")]
-  dtAll <- data.table(predictYear = nams)
-  dt2 <- data.table(files = unique(summ$file))
-  dtAll <- expand.grid(file = dt2$files, predictYear = dtAll$predictYear) |> as.data.table()
-  summ <- summ[dtAll, on = c("predictYear", "file")]
-  setorderv(summ, "file")
-  summ <- summ[summ[, .(firstKeep = min(which(!is.na(outbreakSize)))), by = "file"],
-               on = "file"]
-  summ <- summ[, .SD[.I >= firstKeep], by = "file"]
-  set(summ, NULL, "firstKeep", NULL)
-  set(summ, which(is.na(summ$outbreakSize)), "outbreakSize", 0)
-  summ[, PredictedYear := as.integer(gsub("X", "", predictYear))]
-  setorderv(summ, "PredictedYear")
-  os <- summ[, .(outbreakSize = mean(outbreakSize)), by = "PredictedYear"]
+    res <- rbindlist(lapply(outs, rbindlist, idcol = "predictYear"), idcol = "file")
 
-  plot(summ$PredictedYear, summ$outbreakSize, type = "n", ylab = "Outbreak size", log = "y")
-  for (i in unique(summ$file)) {
-    tmp <- summ[file == i]
-    lines(tmp$PredictedYear, tmp$outbreakSize)
+    # Summary by sequence (file)
+    summ <- res[, .(outbreakSize = sum(ATKTREES)), by = c("predictYear", "file")]
+    dtAll <- data.table(predictYear = nams)
+    dt2 <- data.table(files = unique(summ$file))
+    dtAll <- expand.grid(file = dt2$files, predictYear = dtAll$predictYear) |> as.data.table()
+    summ <- summ[dtAll, on = c("predictYear", "file")]
+    setorderv(summ, "file")
+    summ <- summ[summ[, .(firstKeep = min(which(!is.na(outbreakSize)))), by = "file"],
+                 on = "file"]
+    summ <- summ[, .SD[.I >= firstKeep], by = "file"]
+    set(summ, NULL, "firstKeep", NULL)
+    set(summ, which(is.na(summ$outbreakSize)), "outbreakSize", 0)
+    summ[, PredictedYear := as.integer(gsub("X", "", predictYear))]
+    setorderv(summ, "PredictedYear")
+    os <- summ[, .(outbreakSize = mean(outbreakSize)), by = "PredictedYear"]
+
+    plot(summ$PredictedYear, summ$outbreakSize, type = "n", ylab = "Outbreak size", log = "y")
+    for (i in unique(summ$file)) {
+      tmp <- summ[file == i]
+      lines(tmp$PredictedYear, tmp$outbreakSize)
+    }
+    lines(os$PredictedYear, os$outbreakSize, col = "red")
+
+
+
+
+    set(ve, NULL, "predictYear", paste0("X", ve$PredictedYear))
+    yearRangesSimple2 <- gsub(paste0(grepToEndYears, "+.+.rds"), "\\1_\\2", res[["file"]])
+    startYr <- gsub("^X([0-9]{4})\\_.+$", "\\1", yearRangesSimple2)
+    endYr <- gsub("^X([0-9]{4})\\_X([0-9]{4})$", "\\2", yearRangesSimple2)
+    set(res, NULL, sty, as.integer(startYr))
+    set(res, NULL, ety, as.integer(endYr))
+    # res2 <- res[ve, on = c("file", "predictYear")]
+    res2 <- res[, -"file"][ve[, -"file"], on = c(sty, ety, "predictYear"), nomatch = NULL]
+    # res2 <- res[ve, on = c("predictYear"), allow.cartesian = TRUE]
+
+    namesForKevan <-
+      c("NYearsTraining",	sty,	ety,	"PredictedYear",	"ForecastHorizon",	"CellID",	"TargetInfest")
+    colnames(res2) %in% namesForKevan
+    ##TODO "attacked" column may need to be changed to numAttackedTrees
+    attackedTreesName <- Par$colNameForPrediction
+    set(res2, NULL, "CCM", res2[[attackedTreesName]])
+    keepCols <- c(sty, ety, "PredictedYear", pixelName, "CCM")
+    forK <- res2[, ..keepCols]
+
+    ## every fitted window x every cell of Kevan Rastello's grid, with his CellID, x and y
+    windows <- unique(sim$validationExperiment[ve[, c(sty, ety, "PredictedYear"), with = FALSE],
+                                               on = c(sty, ety, "PredictedYear")][
+      , c("NYearsTraining", sty, ety, "PredictedYear", "ForecastHorizon"), with = FALSE])
+    fk <- forecastsOnKevanGrid(forK, sim$pointsA, sim$massAttacksStack, windows)
+    forecastsAll[[suppression]] <- fk
+
+    ## out of sample: no forecast year is in its window's fit
+    scores <- list(kevan = scoreForecasts(kevanForecastObs(fk, sim$pointsA), Par$scoreTopN))
+    if (isFALSE(Par$useKevan))
+      scores$whole <- wholeAreaScores(forK, windows, sim$massAttacksStack, sim$rasterToMatch, Par$scoreTopN)
+    scoresAll[[suppression]] <- rbindlist(scores, idcol = "area", fill = TRUE)
   }
-  lines(os$PredictedYear, os$outbreakSize, col = "red")
-
-
-
-
-  set(ve, NULL, "predictYear", paste0("X", ve$PredictedYear))
-  yearRangesSimple2 <- gsub(paste0(grepToEndYears, "+.+.rds"), "\\1_\\2", res[["file"]])
-  startYr <- gsub("^X([0-9]{4})\\_.+$", "\\1", yearRangesSimple2)
-  endYr <- gsub("^X([0-9]{4})\\_X([0-9]{4})$", "\\2", yearRangesSimple2)
-  set(res, NULL, sty, as.integer(startYr))
-  set(res, NULL, ety, as.integer(endYr))
-  # res2 <- res[ve, on = c("file", "predictYear")]
-  res2 <- res[, -"file"][ve[, -"file"], on = c(sty, ety, "predictYear"), nomatch = NULL]
-  # res2 <- res[ve, on = c("predictYear"), allow.cartesian = TRUE]
-
-  namesForKevan <-
-    c("NYearsTraining",	sty,	ety,	"PredictedYear",	"ForecastHorizon",	"CellID",	"TargetInfest")
-  colnames(res2) %in% namesForKevan
-  ##TODO "attacked" column may need to be changed to numAttackedTrees
-  attackedTreesName <- Par$colNameForPrediction
-  set(res2, NULL, "CCM", res2[[attackedTreesName]])
-  keepCols <- c(sty, ety, "PredictedYear", pixelName, "CCM")
-  forK <- res2[, ..keepCols]
-
-  ## every fitted window x every cell of Kevan Rastello's grid, with his CellID, x and y
-  windows <- unique(sim$validationExperiment[ve[, c(sty, ety, "PredictedYear"), with = FALSE],
-                                             on = c(sty, ety, "PredictedYear")][
-    , c("NYearsTraining", sty, ety, "PredictedYear", "ForecastHorizon"), with = FALSE])
-  sim$forecastsForKevan <- forecastsOnKevanGrid(forK, sim$pointsA, sim$massAttacksStack, windows)
+  sim$forecastsForKevan <- rbindlist(forecastsAll, idcol = "Suppression")
   fn <- file.path(outputPath(sim), paste0("CCM_forecasts_", Par$.runName, ".csv"))
   data.table::fwrite(sim$forecastsForKevan, fn)
-  message("Wrote ", NROW(sim$forecastsForKevan), " rows (", NROW(windows), " windows) to ", fn)
-
-  ## out of sample: no forecast year is in its window's fit
-  scores <- list(kevan = scoreForecasts(kevanForecastObs(sim$forecastsForKevan, sim$pointsA), Par$scoreTopN))
-  if (isFALSE(Par$useKevan))
-    scores$whole <- wholeAreaScores(forK, windows, sim$massAttacksStack, sim$rasterToMatch, Par$scoreTopN)
-  sim$forecastScores <- rbindlist(scores, idcol = "area", fill = TRUE)
+  message("Wrote ", NROW(sim$forecastsForKevan), " rows (", NROW(windows), " windows x ",
+          length(forecastsAll), " suppression scenarios) to ", fn)
+  sim$forecastScores <- rbindlist(scoresAll, idcol = "Suppression")
   fn <- file.path(outputPath(sim), paste0("forecastScores_", Par$.runName, ".csv"))
   data.table::fwrite(sim$forecastScores, fn)
   message("Wrote forecast scores (", paste(names(scores), collapse = ", "), ") to ", fn)
@@ -2420,7 +2448,8 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
                          colNameForPrediction, growDataset,
                          growthData, HaPerPixel, .runName, maxDistance,
                          dispersalKernel, thresholdPineProportion, likelihoodCells, dig,
-                         outputPath, currentModule, objFunInner, growthCovDT = NULL) {
+                         outputPath, currentModule, objFunInner, growthCovDT = NULL,
+                         suppression = "none", kevanControl = NULL, areaRatio = 1) {
   DEout <- readRDS(file)
   maDTOrig <- copy(massAttacksDT)
   attackedTreesName <- colNameForPrediction
@@ -2465,13 +2494,20 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
   }
   maDT <- maDTOrig[layerName %in% endLabel]
 
-  ## predicted years have no control records: control the share observed up to the forecast start
-  controlShare <- 0
-  if ("CONTROLLED" %in% names(maDTOrig)) {
-    known <- maDTOrig[as.integer(gsub("[^0-9]", "", layerName)) <= currentYear]
-    controlShare <- sum(known$CONTROLLED) / sum(known$ATKTREES)
-    message("Control share in predicted years: ", round(controlShare, 3),
-            " (controlled / attacked trees, ", earliestYearCh, "-", currentYearCh, ")")
+  ## predicted years have no control records. suppression "none": none. "treatLargest": each year the nTreat
+  ## cells with the most attacks have propTreat of their attacks controlled, both from Kevan's records in this
+  ## window's own years (mean treated cells per year x areaRatio; mean controlled share in a treated cell).
+  ## The forecast start keeps its observed control (Kevan's area); without records it is treated the same way.
+  nTreat <- 0
+  propTreat <- 0
+  if (identical(suppression, "treatLargest")) {
+    kc <- kevanControl[year >= StartTrainingYear & year <= EndTrainingYear]
+    nTreat <- round(mean(kc$treatedCells) * areaRatio)
+    propTreat <- sum(kc$sumProp) / max(sum(kc$treatedCells), 1)
+    message("Simulated suppression: the ", nTreat, " most-attacked cells a year, ", round(propTreat, 2),
+            " of their attacks controlled (Kevan's records ", StartTrainingYear, "-", EndTrainingYear, ")")
+    if (!"CONTROLLED" %in% names(maDTOrig))
+      maDT <- treatLargest(maDT, nTreat, propTreat)
   }
 
   set(maDT, NULL, "greenTreesYr_t", NULL)
@@ -2555,7 +2591,7 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
 
     if (isTRUE(attr(out, ".Cache")$newCache) || is.null(attr(out, ".Cache"))) {
       predOutFilename <- file.path(outputPath, currentModule, 'preds',
-                                   paste0(paste("pred", .runName, startLabel,
+                                   paste0(paste("pred", .runName, suppression, startLabel,
                                                 endLabel, tail(predictYears, 1), t1Nam,
                                                 round(Sys.time(), 0), sep = "_"), ".rds"))
       messageColoured("Saving pred outputs to: ", predOutFilename, colour = "yellow")
@@ -2569,8 +2605,7 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
       ATKTREES = predNoZeros[[attackedTreesName]],
       layerName = t1Nam
     )
-    if ("CONTROLLED" %in% names(maDTOrig))
-      set(maDTNew, NULL, "CONTROLLED", maDTNew$ATKTREES * controlShare)
+    if (nTreat > 0) maDTNew <- treatLargest(maDTNew, nTreat, propTreat)
     if (!is.null(growthCovDT)) maDTNew <- addGrowthCovariates(maDTNew, growthCovDT)
     xys <- terra::xyFromCell(climateSuitabilityMaps[[t1Nam]], cell = predNoZeros[[pixelName]])
     maDT <- data.table(maDTNew, xys)
@@ -2597,6 +2632,15 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
 }
 
 
+
+## Simulated suppression: the nTreat cells with the most attacks have propTreat of them controlled
+treatLargest <- function(dt, nTreat, propTreat) {
+  ctl <- numeric(NROW(dt))
+  top <- head(order(dt$ATKTREES, decreasing = TRUE), nTreat)
+  ctl[top] <- dt$ATKTREES[top] * propTreat
+  set(dt, NULL, "CONTROLLED", ctl)
+  dt
+}
 
 setupParFun <- function(coresList) {
   if (any(!is.na(coresList)) && length(coresList) > 0 && any(lengths(coresList))) {
