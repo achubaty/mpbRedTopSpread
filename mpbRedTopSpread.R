@@ -1120,7 +1120,27 @@ Validate <- function(sim) {
   data.table::fwrite(sim$forecastsForKevan, fn)
   message("Wrote ", NROW(sim$forecastsForKevan), " rows (", NROW(windows), " windows x ",
           length(forecastsAll), " suppression scenarios) to ", fn)
-  sim$forecastScores <- rbindlist(scoresAll, idcol = "Suppression")
+  sim$forecastScores <- rbindlist(scoresAll, idcol = "Suppression")[, Forecaster := "model"]
+
+  ## benchmark: "same as last year", each cell's observed attacks in the window's last year, for every window and
+  ## horizon, on the same cells and scores as the model (Forecaster "sameAsLastYear"; no suppression)
+  kObs <- k[, .(CCM = sum(infestations, na.rm = TRUE)), by = .(CellID = cellID, EndTrainingYear = year)]
+  fkSaly <- kObs[forecastsAll[[1]][, -"CCM"], on = c("CellID", "EndTrainingYear")]
+  set(fkSaly, which(is.na(fkSaly$CCM)), "CCM", 0)
+  salyScores <- list(kevan = scoreForecasts(kevanForecastObs(fkSaly, sim$pointsA), Par$scoreTopN))
+  if (isFALSE(Par$useKevan)) {
+    forKSaly <- rbindlist(lapply(seq_len(NROW(windows)), function(i) {
+      w <- windows[i]
+      sim$massAttacksDT[layerName == paste0("X", w[[ety]]),
+                        .(StartTrainingYear = w[[sty]], EndTrainingYear = w[[ety]], PredictedYear = w$PredictedYear,
+                          pixel, CCM = get(Par$colNameForPrediction))]
+    }))
+    salyScores$whole <- wholeAreaScores(forKSaly, windows, sim$massAttacksStack, sim$rasterToMatch, Par$scoreTopN)
+  }
+  sim$forecastScores <- rbind(sim$forecastScores,
+                              rbindlist(salyScores, idcol = "area", fill = TRUE)[, `:=`(Suppression = NA_character_,
+                                                                                    Forecaster = "sameAsLastYear")],
+                              use.names = TRUE)
   fn <- file.path(outputPath(sim), paste0("forecastScores_", Par$.runName, outSuffix, ".csv"))
   data.table::fwrite(sim$forecastScores, fn)
   message("Wrote forecast scores (", paste(names(scores), collapse = ", "), ") to ", fn)
