@@ -129,6 +129,10 @@ defineModule(sim, list(
                     paste("validate: FALSE forecasts with no pine removed by attacks, neither the observed years up",
                           "to the forecast start nor the forecast years (outputs end in _noDepletion). The fit is",
                           "unchanged.")),
+    defineParameter("forecastImmigration", "logical", TRUE, NA, NA,
+                    paste("validate: FALSE forecasts with no immigrants (p_log10ImmigrantsPlus1 set to 0), a 'no further",
+                          "immigration' scenario: a window's fitted immigrants may be a one-off pulse (BC into Kevan's",
+                          "area, 2009). Outputs end in _noImmigration. The fit is unchanged.")),
     defineParameter("hostDepletion", "character", "fixed", NA, NA,
                     paste("'fixed': the host per ha comes from yearsToExhaustHost. 'fit': it is fitted with the",
                           "kernel (p_log10HostPerHa, attacks per ha of full pine in the attack data's units): the",
@@ -1044,6 +1048,7 @@ Validate <- function(sim) {
                             growthCovDT = mod$growthCovDT, suppression = suppression,
                             kevanControl = kevanControl, areaRatio = areaRatio,
                           hostDepletionOn = Par$forecastHostDepletion,
+                          immigrationOn = Par$forecastImmigration,
                           growthNeighbourhood = Par$growthNeighbourhood) |>
                  Cache(omitArgs = c("quotedSpread", "propPineRas", "massAttacksDT", "massAttacksStack",
                                     "windDirStack", "windSpeedStack", "climateSuitabilityMaps",
@@ -1115,7 +1120,8 @@ Validate <- function(sim) {
     scoresAll[[suppression]] <- rbindlist(scores, idcol = "area", fill = TRUE)
   }
   sim$forecastsForKevan <- rbindlist(forecastsAll, idcol = "Suppression")
-  outSuffix <- if (isFALSE(Par$forecastHostDepletion)) "_noDepletion" else "" # keeps the depleted outputs
+  outSuffix <- paste0(if (isFALSE(Par$forecastHostDepletion)) "_noDepletion", # keeps the default outputs
+                      if (isFALSE(Par$forecastImmigration)) "_noImmigration")
   fn <- file.path(outputPath(sim), paste0("CCM_forecasts_", Par$.runName, outSuffix, ".csv"))
   data.table::fwrite(sim$forecastsForKevan, fn)
   message("Wrote ", NROW(sim$forecastsForKevan), " rows (", NROW(windows), " windows x ",
@@ -2488,7 +2494,7 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
                          dispersalKernel, thresholdPineProportion, likelihoodCells, dig,
                          outputPath, currentModule, objFunInner, growthCovDT = NULL,
                          suppression = "none", kevanControl = NULL, areaRatio = 1, hostDepletionOn = TRUE,
-                         growthNeighbourhood = 1L) {
+                         growthNeighbourhood = 1L, immigrationOn = TRUE) {
   DEout <- readRDS(file)
   maDTOrig <- copy(massAttacksDT)
   attackedTreesName <- colNameForPrediction
@@ -2498,6 +2504,7 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
   p <- tail(DEout, 1)$member$bestmemit
   ## fits since 2026-12-11 search log10(mean distance); their bounds say so (log10 of 250 m is 2.4)
   if (tail(DEout, 1)$member$upper[1] < 10) p[1] <- 10^p[1]
+  if (!immigrationOn && !is.null(pIdx$immigrants)) p[[pIdx$immigrants]] <- 0 # forecastImmigration = FALSE: no immigrants
   if (is.null(hostPerHa)) { # hostDepletion = "fit"
     hostPerHa <- 10^p[[pIdx$host]]
     message("Host for depletion (fitted): ", signif(hostPerHa, 3), " attacks per ha of full pine")
@@ -2591,7 +2598,8 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
     }
     rasTemplate <- terra::rast(massAttacksStack[[1]])
     rasTemplate <- setValues(rasTemplate, values = NA)
-    digs <- c(list(dig, tminus1Nam), if (!hostDepletionOn) "noHostDepletion") # propPineRas is omitted from the key
+    digs <- c(list(dig, tminus1Nam), if (!hostDepletionOn) "noHostDepletion",
+              if (!immigrationOn) "noImmigration") # propPineRas is omitted from the key
     if (endLabel == "X2012" && startLabel == "X2010") {
       # browser() # why is this objFunInner producing all zeros?
       # debug(objFunInner)
@@ -2634,7 +2642,8 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
 
     if (isTRUE(attr(out, ".Cache")$newCache) || is.null(attr(out, ".Cache"))) {
       predOutFilename <- file.path(outputPath, currentModule, 'preds',
-                                   paste0(paste("pred", .runName, suppression, if (!hostDepletionOn) "noDepletion", startLabel,
+                                   paste0(paste("pred", .runName, suppression, if (!hostDepletionOn) "noDepletion",
+                                                if (!immigrationOn) "noImmigration", startLabel,
                                                 endLabel, tail(predictYears, 1), t1Nam,
                                                 round(Sys.time(), 0), sep = "_"), ".rds"))
       messageColoured("Saving pred outputs to: ", predOutFilename, colour = "yellow")
