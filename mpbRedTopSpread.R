@@ -236,7 +236,8 @@ defineModule(sim, list(
                        "growthCovariates when not fitting on Kevan's data."),
                  sourceURL = NA),
     expectsInput("massAttacksStack", "SpatRaster",
-                 "Historical MPB attack maps (number of red attacked trees).", sourceURL = NA),
+                 paste("Historical MPB attack maps (number of red attacked trees), layers X<survey year>. Init relabels",
+                       "them by green-attack year (survey year - 1)."), sourceURL = NA),
     expectsInput("pineMap", "RasterLayer",
                  "Percent cover maps by species (lodgepole and jack pine).", sourceURL = NA),
     expectsInput("rasterToMatch", "RasterLayer",
@@ -258,7 +259,8 @@ defineModule(sim, list(
                           "numStems (the estimated number of stems of Pine), ",
                           "BafterMPBKills (the new value for the B for the cohort after MPB attacks are removed), ",
                           "Bloss (the estimated B lost in that cohort after MPB attacks are removed)")),
-    createsOutput("massAttacksDT", "data.table", "Current MPB attack map (number of red attacked trees)."),
+    createsOutput("massAttacksDT", "data.table", paste("MPB attacked trees, layerName X<green-attack year>, the",
+                                                        "year the trees were attacked (the flight year).")),
     createsOutput("massAttacksStack", "SpatRaster",
                   "This will be the same data as the inputted object, but will have a different resolution."),
     createsOutput("windDirStack", "RasterStack",
@@ -497,12 +499,12 @@ dispersalFit <- function(sim) {
     FUN = function(allYears) { #}, idOuter) {
       outs <- list() # collect outputs
       dfList <- purrr::pmap(allYears, coresList = coresList, # id = seq_along(coresList),
-                            function(t0, tEnd, tminus1, coresId, coresList, dirname) {
+                            function(t0, tEnd, tFlight, coresId, coresList, dirname) {
                               cores <- coresList[[coresId]]
                               # dirname <- coresList[[coresId]]
-                              endYearForClimate <- grep(t0, namsForClimate) - 1
                               keepLayers <- mod$yearsAndLayerNames$nams[grep(t0, mod$yearsAndLayerNames$nams):grep(tEnd, mod$yearsAndLayerNames$nams)]
-                              keepLayersClimate <- namsForClimate[grep(tminus1, namsForClimate):endYearForClimate]
+                              ## one wind layer per transition: its flight year, t0+1 to tEnd
+                              keepLayersClimate <- namsForClimate[grep(tFlight, namsForClimate):grep(tEnd, namsForClimate)]
 
                               start <- head(keepLayers, 1)
                               end <- tail(keepLayers, 1)
@@ -553,7 +555,7 @@ dispersalFit <- function(sim) {
                                 }
                               }
 
-                              uniqueNam <- paste(tminus1, t0, tEnd, sep = "_")
+                              uniqueNam <- paste(tFlight, t0, tEnd, sep = "_")
                               outs[[uniqueNam]] <<- df
 
                               fns <- makeDEoptimFilename(dirname, Par$.runName, start, end, stHere)
@@ -780,6 +782,10 @@ Init <- function(sim) {
     mod$growthCovDT <- growthCovariatesDT(k, P(sim)$growthCovariates, rasTemplate, terra::crs(sim$pineMap),
                                           P(sim)$growthCovariateScaling)
 
+  } else {
+    ## The Alberta aerial survey maps in year T+1 the red trees that were attacked (green) in T. Label each layer
+    ## by its green-attack year, as Kevan's data are: his green_from_red for T is this survey's T+1.
+    names(sim$massAttacksStack) <- greenAttackLayerNames(names(sim$massAttacksStack))
   }
 
   ids <- sim$massAttacksStack[]
@@ -793,7 +799,7 @@ Init <- function(sim) {
   sim$massAttacksDT[, layerName := names(sim$massAttacksStack)[layerNum]]
   sim$massAttacksDT[, `:=`(c("CLIMATE", "ATKTREES"), {
     bb <- .BY
-    CLIMATE = terra::extract(sim$climateSuitabilityMaps[[bb[[1]]]], cbind(x, y))
+    CLIMATE = terra::extract(sim$climateSuitabilityMaps[[overwinterLayerName(bb[[1]])]], cbind(x, y))
     ATKTREES = terra::extract(sim$massAttacksStack[[bb[[1]]]], cbind(x, y))#,
     list(CLIMATE = unlist(CLIMATE), ATKTREES = unlist(ATKTREES))
   }
@@ -2463,12 +2469,27 @@ yearsCreateDT <- function(modelsToRun, yearsAndNams, yearsAndNamesForClimate) {
   allYears[ , t0 := yearsAndNams$nams[match(allYears$t0Num, yearsAndNams$years)], ]
   allYears[ , tEnd := yearsAndNams$nams[match(allYears$t1Num, yearsAndNams$years)], ]
   allYears[ , tEnd := yearsAndNams$nams[match(allYears$t1Num, yearsAndNams$years)], ]
-  allYears[ , tminus1 := yearsAndNamesForClimate$nams[
-    match(allYears$t0Num - 1, yearsAndNamesForClimate$years)], ]
+  ## Layers are labelled by green-attack year T, which is also the flight year: trees attacked in T overwinter
+  ## to T+1, and their beetles fly and attack in T+1. So a window t0 to tEnd has flights t0+1, ..., tEnd, and
+  ## tFlight is the first. A window whose flight years lack wind layers is dropped.
+  allYears[ , tFlight := yearsAndNamesForClimate$nams[
+    match(allYears$t0Num + 1, yearsAndNamesForClimate$years)], ]
+  allYears[!allYears$t1Num %in% yearsAndNamesForClimate$years, tFlight := NA_character_]
   allYears <- na.omit(allYears)
   stopifnot(all(allYears$t1Num == as.integer(gsub("X", "", allYears$tEnd))))
   stopifnot(all(allYears$t0Num == as.integer(gsub("X", "", allYears$t0))))
   set(allYears, NULL, c("t1Num", "t0Num"), NULL)
+}
+
+## Aerial-survey (red attack) layer names "X<survey year>" -> "X<green-attack year>", one year earlier
+greenAttackLayerNames <- function(layerName) {
+  paste0("X", as.integer(gsub("[^0-9]", "", layerName)) - 1L)
+}
+
+## The climate layer for trees attacked in green-attack year T: the winter between T and T+1, which BioSIM
+## (and Kevan's data) label T+1. Layer "X2009" -> "X2010".
+overwinterLayerName <- function(layerName) {
+  paste0("X", as.integer(gsub("[^0-9]", "", layerName)) + 1L)
 }
 
 yearsAndNamesForClimate <- function(climateStack) {
@@ -2574,10 +2595,10 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
   for (py in seq_along(predictYears)) {
     startPineProp <- round(mean(propPineRas[], na.rm = TRUE), 3)
 
-    tminus1 <- predictYears[py] - 2
     t0 <- predictYears[py] - 1
     tEnd <- predictYears[py]
-    tminus1Nam <- grep(tminus1, allNams, value = TRUE)
+    tFlight <- tEnd # green-attack years: trees attacked in t0 fly in tEnd (see yearsCreateDT)
+    tFlightNam <- grep(tFlight, names(windDirStack), value = TRUE)
     t0Nam <- grep(t0, allNams, value = TRUE)
     t1Nam <- grep(predictYears[py], allNams, value = TRUE)
     # messageColoured("Starting with fit using:", startLabel, " to ", endLabel,
@@ -2597,7 +2618,7 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
     message("Mean pixel growth rate: ", round(mean(massAttacksDT_t0_1Yr$greenTreesYr_t/massAttacksDT_t0_1Yr$ATKTREES), 3))
     hasBeetleMap <- terra::rast(massAttacksStack[[t0Nam]])# > 1
     hasBeetleMap[maDT$pixel] <- maDT[[colNameForPrediction]]
-    propPineRas <- if (length(propPineRas) == 1) propPineRas else propPineRas[[tminus1Nam]]
+    propPineRas <- if (length(propPineRas) == 1) propPineRas else propPineRas[[t0Nam]]
     toCells <- cellsThatCanBeAttacked(hasBeetleMap, maDT$pixel, propPineRas, thresholdPineProportion)
 
     if (FALSE) { # map it
@@ -2606,7 +2627,7 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
     }
     rasTemplate <- terra::rast(massAttacksStack[[1]])
     rasTemplate <- setValues(rasTemplate, values = NA)
-    digs <- c(list(dig, tminus1Nam), if (!hostDepletionOn) "noHostDepletion",
+    digs <- c(list(dig, tFlightNam), if (!hostDepletionOn) "noHostDepletion",
               if (!immigrationOn) "noImmigration") # propPineRas is omitted from the key
     if (endLabel == "X2012" && startLabel == "X2010") {
       # browser() # why is this objFunInner producing all zeros?
@@ -2616,11 +2637,11 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
     out <- objFunInner(
       quotedSpread,
       toCells = toCells,
-      t0, tEnd, tminus1,
+      t0, tEnd, tFlight,
       rasterTemplate = rasTemplate,
       massAttacksDT = massAttacksDT_t0_1Yr,
-      windDirStack = windDirStack[[tminus1Nam]],
-      windSpeedStack = windSpeedStack[[tminus1Nam]],
+      windDirStack = windDirStack[[tFlightNam]],
+      windSpeedStack = windSpeedStack[[tFlightNam]],
       propPineRas = propPineRas,
       p = p, dispersalKernel = dispersalKernel,
       maxDistance = maxDistance,
@@ -2661,7 +2682,7 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
 
     maDTNew <- data.table(
       pixel = predNoZeros[[pixelName]],
-      CLIMATE = values(climateSuitabilityMaps[[t1Nam]], mat = FALSE)[predNoZeros[[pixelName]]],
+      CLIMATE = values(climateSuitabilityMaps[[overwinterLayerName(t1Nam)]], mat = FALSE)[predNoZeros[[pixelName]]],
       ATKTREES = predNoZeros[[attackedTreesName]],
       layerName = t1Nam
     )

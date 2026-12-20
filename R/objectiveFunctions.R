@@ -49,10 +49,13 @@ objFun <- function(p, propPineRas,
 
   p[1] <- 10^p[1] # DEoptim searches log10(mean distance); see dispersalFitIndiv
   allYears <- names(massAttacksStack)
+  ## windDirStack has one layer per transition, its flight year (tEnd: see yearsCreateDT)
+  if (terra::nlyr(windDirStack) != length(allYears) - 1)
+    stop("windDirStack needs one layer per transition (", length(allYears) - 1, "), not ", terra::nlyr(windDirStack))
   years <- data.frame(
     t0 = allYears[-length(allYears)],
     tEnd = allYears[-1],
-    tminus1 = names(windDirStack))
+    tFlight = names(windDirStack))
   if (!is.null(toCellsForFit)) # likelihoodCells = "allPine": each year's cells, computed once by the caller
     years$toCells <- unname(toCellsForFit[years$tEnd])
 
@@ -100,7 +103,7 @@ objFun <- function(p, propPineRas,
 #' @param ... Any arguments that are used only in the quotedSpread
 objFunInner <- function(
   quotedSpread,
-  t0, tEnd, tminus1,
+  t0, tEnd, tFlight,
   rasterTemplate,
   # massAttacksStack,
   massAttacksDT,
@@ -120,7 +123,7 @@ objFunInner <- function(
   mode <- mode[1]
   layerNames <- unique(massAttacksDT$layerName)
   t0LayerNam <- grep(t0, layerNames, value = TRUE)
-  tminus1LayerNam <- grep(tminus1, names(windDirStack), value = TRUE)
+  tFlightLayerNam <- grep(tFlight, names(windDirStack), value = TRUE)
 
   massAttacksDTThisYr <- massAttacksDT[layerName %in% t0LayerNam]
   if (!is.null(HaPerPixel))
@@ -130,8 +133,8 @@ objFunInner <- function(
   massAttackRasStart[massAttacksDTThisYr$pixel] <- massAttacksDTThisYr$greenTreesYr_t # note green trees
   totalPropaguleNumber <- sum(massAttacksDTThisYr$greenTreesYr_t)
   starts <- which(massAttackRasStart[] > 0)
-  windDirRas <- windDirStack[[tminus1LayerNam]]
-  windSpeedRas <- windSpeedStack[[tminus1LayerNam]]
+  windDirRas <- windDirStack[[tFlightLayerNam]]
+  windSpeedRas <- windSpeedStack[[tFlightLayerNam]]
 
   # tEnd
   madtTend <- massAttacksDT[layerName %in% tEnd]# $ATKTREES
