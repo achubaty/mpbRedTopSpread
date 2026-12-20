@@ -129,6 +129,11 @@ defineModule(sim, list(
                     paste("validate: FALSE forecasts with no pine removed by attacks, neither the observed years up",
                           "to the forecast start nor the forecast years (outputs end in _noDepletion). The fit is",
                           "unchanged.")),
+    defineParameter("maxGrowthRate", "numeric", Inf, 1, NA,
+                    paste("Boone2011fit / Ricker: the most a cell's beetles can multiply in a year (next year's attacked",
+                          "trees per disperser tree, after the shift and the growth covariates), in the fit and in",
+                          "forecasts. Boone's own curve peaks at about 1.7; the fitted shift and covariates are not",
+                          "bounded. Inf: no cap.")),
     defineParameter("forecastImmigration", "logical", TRUE, NA, NA,
                     paste("validate: FALSE forecasts with no immigrants (p_log10ImmigrantsPlus1 set to 0), a 'no further",
                           "immigration' scenario: a window's fitted immigrants may be a one-off pulse (BC into Kevan's",
@@ -2028,6 +2033,9 @@ grow <- function(massAttacksDT, dataset, HaPerPixel, growthData, p = NULL, pIdx 
   if (!is.null(p) && length(pIdx$cov))
     massAttacksDT[, greenTreesYr_t := greenTreesYr_t *
                     exp(as.vector(as.matrix(.SD) %*% as.numeric(p[pIdx$cov]))), .SDcols = names(pIdx$cov)]
+  ## maxGrowthRate: no cell's beetles multiply by more than this in a year
+  if (!is.null(pIdx$maxGrowthRate))
+    massAttacksDT[has, greenTreesYr_t := pmin(greenTreesYr_t, pIdx$maxGrowthRate * dispersers[has])]
 
   return(massAttacksDT)
 }
@@ -2807,6 +2815,8 @@ paramIndex <- function(dispersalKernel, params) {
     i <- i + length(covs)
   }
   out$nKernelAndExtra <- i
+  ## not a parameter: grow()'s cap, carried with the indices to the fit's and the forecast's grow() calls
+  if (is.finite(params$maxGrowthRate %||% Inf)) out$maxGrowthRate <- params$maxGrowthRate
   out
 }
 
