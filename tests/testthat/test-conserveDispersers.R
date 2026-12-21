@@ -26,6 +26,7 @@ test_that("conserveDispersers = TRUE: a source's shares sum to 1 over the reach 
   expect_equal(total(TRUE), 1, tolerance = 1e-12)
 })
 
-test_that("conserveDispersers = TRUE needs a Weibull kernel", {
-  expect_error(paramIndex("Exponential", list(conserveDispersers = TRUE)), "Weibull kernel")
+test_that("conserveDispersers: other kernels are not corrected, and say so", {
+  expect_warning(out <- paramIndex("Exponential", list(conserveDispersers = TRUE)), "only the Weibull kernels")
+  expect_null(out$conserveDispersers)
 })

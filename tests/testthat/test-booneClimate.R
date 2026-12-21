@@ -10,7 +10,8 @@ booneFitGrowth <- function(dispersers, climate, HaPerPixel, growthData, p, densi
 
 test_that("grow() gives Boone 1 - survival only with booneClimateInput = 'mortality'", {
   dt <- data.table(pixel = 1:2, ATKTREES = c(5, 5), CLIMATE = c(0.1, 0.8))
-  sv <- grow(copy(dt), "Boone2011fit", 1, NULL, p = c(0, 0), pIdx = paramIndex("Weibull3", list()))
+  sv <- grow(copy(dt), "Boone2011fit", 1, NULL, p = c(0, 0),
+             pIdx = paramIndex("Weibull3", list(booneClimateInput = "survival")))
   mo <- grow(copy(dt), "Boone2011fit", 1, NULL, p = c(0, 0),
              pIdx = paramIndex("Weibull3", list(booneClimateInput = "mortality")))
   expect_equal(sv$greenTreesYr_t, c(0.1, 0.8))

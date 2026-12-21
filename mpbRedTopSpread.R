@@ -28,7 +28,7 @@ defineModule(sim, list(
                   "PredictiveEcology/LandR@development (>= 1.0.7.9007)",
                   "parallelly",
                   "PredictiveEcology/pemisc@development (>= 0.0.3.9001)",
-                  "PredictiveEcology/mpbutils@fix/kernel-conserve-dispersers (>= 0.1.3.9006)", # back to @development when mpbutils#7 merges
+                  "PredictiveEcology/mpbutils@development (>= 0.1.3.9006)",
                  "PredictiveEcology/spreadEmulator@development (>= 0.0.1.9000)", "optimParallel", "purrr",
                   "quickPlot", "raster", "RColorBrewer",
                   "PredictiveEcology/reproducible@development (>= 3.3.0.9006)", # 9004: no leaked lock fds (#729); 9006: url folder not doubled (#735)
@@ -137,15 +137,16 @@ defineModule(sim, list(
     defineParameter("fitBooneShift", "logical", TRUE, NA, NA,
                     paste("Boone2011fit: FALSE fixes p_booneShift at 0, so growth is Boone's own curve on the fitted",
                           "density scale (p_booneLog10Scale): growth beyond it is left to immigration.")),
-    defineParameter("booneClimateInput", "character", "survival", NA, NA,
+    defineParameter("booneClimateInput", "character", "mortality", NA, NA,
                     paste("Boone2011 / Boone2011fit: what Boone's climate term s gets. Boone's curve lowers growth as s",
                           "rises (mpbutils growthFunction(): emigration mortality s * exp(1 - d r)), but CLIMATE is",
-                          "BioSIM's winter survival. 'survival' (the earlier fits): s = CLIMATE, so mild winters lower",
-                          "growth. 'mortality': s = 1 - CLIMATE, so harsh winters lower growth.")),
-    defineParameter("conserveDispersers", "logical", FALSE, NA, NA,
+                          "BioSIM's winter survival. 'mortality' (the correction): s = 1 - CLIMATE, so harsh winters",
+                          "lower growth. 'survival' (the fits before 2026-12-20): s = CLIMATE, so mild winters lowered growth.")),
+    defineParameter("conserveDispersers", "logical", TRUE, NA, NA,
                     paste("TRUE: each source's dispersers sum to 1 over the kernel's reach (maxDistance), with",
                           "mpbutils::kernelSpreadCpp(normalize = TRUE); without it a source sent out 0.2 to 3 times its",
-                          "dispersers. Weibull kernels only. FALSE keeps the earlier fits' kernel.")),
+                          "dispersers. Weibull kernels only (the others are not corrected). FALSE: the uncorrected kernel",
+                          "of the fits before 2026-12-20.")),
     defineParameter("forecastImmigration", "logical", TRUE, NA, NA,
                     paste("validate: FALSE forecasts with no immigrants (p_log10ImmigrantsPlus1 set to 0), a 'no further",
                           "immigration' scenario: a window's fitted immigrants may be a one-off pulse (BC into Kevan's",
@@ -2857,8 +2858,8 @@ paramIndex <- function(dispersalKernel, params) {
   ## not a parameter either: the kernel's spread reads it (argsSetup())
   if (identical(params$booneClimateInput, "mortality")) out$booneClimateInput <- "mortality"
   if (isTRUE(params$conserveDispersers)) {
-    if (!grepl("weib", tolower(dispersalKernel))) stop("conserveDispersers = TRUE needs a Weibull kernel")
-    out$conserveDispersers <- TRUE
+    if (grepl("weib", tolower(dispersalKernel))) out$conserveDispersers <- TRUE else
+      warning("conserveDispersers: only the Weibull kernels conserve dispersers; ", dispersalKernel, " does not")
   }
   out
 }
