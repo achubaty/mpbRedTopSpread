@@ -28,7 +28,7 @@ defineModule(sim, list(
                   "PredictiveEcology/LandR@development (>= 1.0.7.9007)",
                   "parallelly",
                   "PredictiveEcology/pemisc@development (>= 0.0.3.9001)",
-                  "PredictiveEcology/mpbutils@development (>= 0.1.3.9005)",
+                  "PredictiveEcology/mpbutils@fix/kernel-conserve-dispersers (>= 0.1.3.9006)", # back to @development when mpbutils#7 merges
                  "PredictiveEcology/spreadEmulator@development (>= 0.0.1.9000)", "optimParallel", "purrr",
                   "quickPlot", "raster", "RColorBrewer",
                   "PredictiveEcology/reproducible@development (>= 3.3.0.9006)", # 9004: no leaked lock fds (#729); 9006: url folder not doubled (#735)
@@ -134,6 +134,13 @@ defineModule(sim, list(
                           "trees per disperser tree, after the shift and the growth covariates), in the fit and in",
                           "forecasts. Boone's own curve peaks at about 1.7; the fitted shift and covariates are not",
                           "bounded. Inf: no cap.")),
+    defineParameter("fitBooneShift", "logical", TRUE, NA, NA,
+                    paste("Boone2011fit: FALSE fixes p_booneShift at 0, so growth is Boone's own curve on the fitted",
+                          "density scale (p_booneLog10Scale): growth beyond it is left to immigration.")),
+    defineParameter("conserveDispersers", "logical", FALSE, NA, NA,
+                    paste("TRUE: each source's dispersers sum to 1 over the kernel's reach (maxDistance), with",
+                          "mpbutils::kernelSpreadCpp(normalize = TRUE); without it a source sent out 0.2 to 3 times its",
+                          "dispersers. Weibull kernels only. FALSE keeps the earlier fits' kernel.")),
     defineParameter("forecastImmigration", "logical", TRUE, NA, NA,
                     paste("validate: FALSE forecasts with no immigrants (p_log10ImmigrantsPlus1 set to 0), a 'no further",
                           "immigration' scenario: a window's fitted immigrants may be a one-off pulse (BC into Kevan's",
@@ -1631,8 +1638,9 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
   } else if (identical(params$dataset, "Boone2011fit")) {
     ## appended after the kernel's parameters: booneFitGrowth() takes the last 2
     p <- c(p, p_booneLog10Scale = 0, p_booneShift = 0)
-    lower <- c(lower, -1, -2)
-    upper <- c(upper, 3, 4) # booneShift's upper was 2: fits sat on it
+    fitShift <- !isFALSE(params$fitBooneShift)
+    lower <- c(lower, -1, if (fitShift) -2 else 0)
+    upper <- c(upper, 3, if (fitShift) 4 else 0) # booneShift's upper was 2: fits sat on it
     HaPerPixel <- prod(terra::res(massAttacksStack)) / 1e4
   }
   growDataset <- params$dataset
@@ -2838,6 +2846,11 @@ paramIndex <- function(dispersalKernel, params) {
   out$nKernelAndExtra <- i
   ## not a parameter: grow()'s cap, carried with the indices to the fit's and the forecast's grow() calls
   if (is.finite(params$maxGrowthRate %||% Inf)) out$maxGrowthRate <- params$maxGrowthRate
+  ## not a parameter either: the kernel's spread reads it (argsSetup())
+  if (isTRUE(params$conserveDispersers)) {
+    if (!grepl("weib", tolower(dispersalKernel))) stop("conserveDispersers = TRUE needs a Weibull kernel")
+    out$conserveDispersers <- TRUE
+  }
   out
 }
 

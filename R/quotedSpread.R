@@ -179,8 +179,12 @@ xyFromCellAsInteger <- function(massAttackRasStart, pixels) {
 ## source's pairs (2026-12-14 profile: 83% of one 343 s ecoregions evaluation was distanceFunction()).
 ## options(mpbRedTopSpread.kernelCpp = FALSE), or other kernels, use distanceFromEachPoint().
 spreadFromArgs <- function(args) {
-  if (!isTRUE(getOption("mpbRedTopSpread.kernelCpp", TRUE)) || !grepl("weib", tolower(args$dispersalKernel)))
+  ## conserveDispersers (paramIndex()), from objFunInner's pIdx: each source's shares sum to 1 over the reach
+  normalize <- isTRUE(get0("pIdx", envir = parent.frame())$conserveDispersers)
+  if (!isTRUE(getOption("mpbRedTopSpread.kernelCpp", TRUE)) || !grepl("weib", tolower(args$dispersalKernel))) {
+    if (normalize) stop("conserveDispersers = TRUE needs options(mpbRedTopSpread.kernelCpp = TRUE)")
     return(do.call(SpaDES.tools::distanceFromEachPoint, args))
+  }
   mix <- !is.null(args$p_mixShort)
   stayHome <- if (is.null(args$p_stayHome)) 0 else as.numeric(args$p_stayHome)
   perCellShare <- isTRUE(args$perCellShare)
@@ -215,7 +219,8 @@ spreadFromArgs <- function(args) {
     shape = as.numeric(long$shape), scale = as.numeric(long$scale),
     mixShort = if (mix) as.numeric(args$p_mixShort) else NA_real_,
     shapeShort = as.numeric(short$shape), scaleShort = as.numeric(short$scale),
-    perCellShare = perCellShare, cellArea = as.numeric(args$cellArea), stayHome = stayHome)
+    perCellShare = perCellShare, cellArea = as.numeric(args$cellArea), stayHome = stayHome,
+    normalize = normalize)
   cbind(args$to, val = val)
 }
 
