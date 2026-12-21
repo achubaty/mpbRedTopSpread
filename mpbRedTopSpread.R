@@ -137,6 +137,11 @@ defineModule(sim, list(
     defineParameter("fitBooneShift", "logical", TRUE, NA, NA,
                     paste("Boone2011fit: FALSE fixes p_booneShift at 0, so growth is Boone's own curve on the fitted",
                           "density scale (p_booneLog10Scale): growth beyond it is left to immigration.")),
+    defineParameter("booneClimateInput", "character", "survival", NA, NA,
+                    paste("Boone2011 / Boone2011fit: what Boone's climate term s gets. Boone's curve lowers growth as s",
+                          "rises (mpbutils growthFunction(): emigration mortality s * exp(1 - d r)), but CLIMATE is",
+                          "BioSIM's winter survival. 'survival' (the earlier fits): s = CLIMATE, so mild winters lower",
+                          "growth. 'mortality': s = 1 - CLIMATE, so harsh winters lower growth.")),
     defineParameter("conserveDispersers", "logical", FALSE, NA, NA,
                     paste("TRUE: each source's dispersers sum to 1 over the kernel's reach (maxDistance), with",
                           "mpbutils::kernelSpreadCpp(normalize = TRUE); without it a source sent out 0.2 to 3 times its",
@@ -2036,11 +2041,11 @@ grow <- function(massAttacksDT, dataset, HaPerPixel, growthData, p = NULL, pIdx 
     ## fitted with the kernel: unknown until p is
     if (is.null(p)) massAttacksDT[, greenTreesYr_t := NA_real_] else if (identical(dataset, "Ricker"))
       massAttacksDT[has, greenTreesYr_t := rickerGrowth(dispersers[has], CLIMATE, HaPerPixel, p)] else
-      massAttacksDT[has, greenTreesYr_t := booneFitGrowth(dispersers[has], CLIMATE, HaPerPixel, growthData, p,
+      massAttacksDT[has, greenTreesYr_t := booneFitGrowth(dispersers[has], booneS(CLIMATE, pIdx), HaPerPixel, growthData, p,
                                                           density = if ("NBDISP" %in% names(massAttacksDT))
                                                             NBDISP else dispersers[has])]
   } else {
-    massAttacksDT[has, greenTreesYr_t := xt(dispersers[has], CLIMATE, dataset,
+    massAttacksDT[has, greenTreesYr_t := xt(dispersers[has], if (identical(dataset, "Boone2011")) booneS(CLIMATE, pIdx) else CLIMATE, dataset,
                                             HaPerPixel, growthData)]
   }
   ## growthCovariates: log growth + sum of coefficient x standardized covariate (columns COV_<name>)
@@ -2061,6 +2066,9 @@ rickerGrowth <- function(dispersers, climate, HaPerPixel, p) {
   gp <- tail(as.vector(p), 3)
   dispersers * exp(gp[1] + gp[2] * climate - dispersers / HaPerPixel / gp[3])
 }
+
+## Boone's climate term s from CLIMATE (winter survival): booneClimateInput "mortality" (pIdx) gives 1 - survival
+booneS <- function(climate, pIdx) if (identical(pIdx$booneClimateInput, "mortality")) 1 - climate else climate
 
 #' Calibrated Boone (2011) growth: the 'Boone2011' curve of mpbutils::xt(), on a fitted density scale and shifted
 #' @param density The dispersers per cell that set the per-capita growth (Allee effect and crowding): the cell's
@@ -2847,6 +2855,7 @@ paramIndex <- function(dispersalKernel, params) {
   ## not a parameter: grow()'s cap, carried with the indices to the fit's and the forecast's grow() calls
   if (is.finite(params$maxGrowthRate %||% Inf)) out$maxGrowthRate <- params$maxGrowthRate
   ## not a parameter either: the kernel's spread reads it (argsSetup())
+  if (identical(params$booneClimateInput, "mortality")) out$booneClimateInput <- "mortality"
   if (isTRUE(params$conserveDispersers)) {
     if (!grepl("weib", tolower(dispersalKernel))) stop("conserveDispersers = TRUE needs a Weibull kernel")
     out$conserveDispersers <- TRUE
