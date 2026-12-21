@@ -16,4 +16,7 @@ test_that("grow() gives Boone 1 - survival only with booneClimateInput = 'mortal
              pIdx = paramIndex("Weibull3", list(booneClimateInput = "mortality")))
   expect_equal(sv$greenTreesYr_t, c(0.1, 0.8))
   expect_equal(mo$greenTreesYr_t, c(0.9, 0.2))
+  no <- grow(copy(dt), "Boone2011fit", 1, NULL, p = c(0, 0),
+             pIdx = paramIndex("Weibull3", list(booneClimateInput = "none")))
+  expect_equal(no$greenTreesYr_t, c(0, 0))
 })

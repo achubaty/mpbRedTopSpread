@@ -141,7 +141,8 @@ defineModule(sim, list(
                     paste("Boone2011 / Boone2011fit: what Boone's climate term s gets. Boone's curve lowers growth as s",
                           "rises (mpbutils growthFunction(): emigration mortality s * exp(1 - d r)), but CLIMATE is",
                           "BioSIM's winter survival. 'mortality' (the correction): s = 1 - CLIMATE, so harsh winters",
-                          "lower growth. 'survival' (the fits before 2026-12-20): s = CLIMATE, so mild winters lowered growth.")),
+                          "lower growth. 'survival' (the fits before 2026-12-20): s = CLIMATE, so mild winters lowered growth.",
+                          "'none': s = 0, no climate effect (Boone's highest curve).")),
     defineParameter("conserveDispersers", "logical", TRUE, NA, NA,
                     paste("TRUE: each source's dispersers sum to 1 over the kernel's reach (maxDistance), with",
                           "mpbutils::kernelSpreadCpp(normalize = TRUE); without it a source sent out 0.2 to 3 times its",
@@ -2068,8 +2069,10 @@ rickerGrowth <- function(dispersers, climate, HaPerPixel, p) {
   dispersers * exp(gp[1] + gp[2] * climate - dispersers / HaPerPixel / gp[3])
 }
 
-## Boone's climate term s from CLIMATE (winter survival): booneClimateInput "mortality" (pIdx) gives 1 - survival
-booneS <- function(climate, pIdx) if (identical(pIdx$booneClimateInput, "mortality")) 1 - climate else climate
+## Boone's climate term s from CLIMATE (winter survival), by booneClimateInput (pIdx): "mortality" 1 - survival,
+## "none" 0, otherwise ("survival") survival
+booneS <- function(climate, pIdx) switch(pIdx$booneClimateInput %||% "survival",
+                                         mortality = 1 - climate, none = 0 * climate, climate)
 
 #' Calibrated Boone (2011) growth: the 'Boone2011' curve of mpbutils::xt(), on a fitted density scale and shifted
 #' @param density The dispersers per cell that set the per-capita growth (Allee effect and crowding): the cell's
@@ -2856,7 +2859,7 @@ paramIndex <- function(dispersalKernel, params) {
   ## not a parameter: grow()'s cap, carried with the indices to the fit's and the forecast's grow() calls
   if (is.finite(params$maxGrowthRate %||% Inf)) out$maxGrowthRate <- params$maxGrowthRate
   ## not a parameter either: the kernel's spread reads it (argsSetup())
-  if (identical(params$booneClimateInput, "mortality")) out$booneClimateInput <- "mortality"
+  if (isTRUE(params$booneClimateInput %in% c("mortality", "none"))) out$booneClimateInput <- params$booneClimateInput
   if (isTRUE(params$conserveDispersers)) {
     if (grepl("weib", tolower(dispersalKernel))) out$conserveDispersers <- TRUE else
       warning("conserveDispersers: only the Weibull kernels conserve dispersers; ", dispersalKernel, " does not")
