@@ -147,7 +147,11 @@ defineModule(sim, list(
     defineParameter("fitBooneCrowding", "logical", FALSE, NA, NA,
                     paste("Boone2011fit: TRUE fits the strength of Boone's crowding term (p_booneLog10Crowding, the",
                           "log10 of its coefficient, Boone's 0.03; -4 to 0), so the collapse at high density is not",
-                          "tied to the density scale that sets the Allee rise. FALSE: Boone's 0.03.")),
+                          "tied to the density scale that sets the Allee rise. FALSE: booneCrowding.")),
+    defineParameter("booneCrowding", "numeric", 0.03, 0, NA,
+                    paste("Boone2011fit with fitBooneCrowding FALSE: the fixed crowding coefficient. 0.03 is Boone's",
+                          "curve, which falls at high density; 0 removes the fall, so growth rises with density and",
+                          "levels off (Kevan's data show no fall).")),
     defineParameter("booneClimateInput", "character", "mortality", NA, NA,
                     paste("Boone2011 / Boone2011fit: what Boone's climate term s gets. Boone's curve lowers growth as s",
                           "rises (mpbutils growthFunction(): emigration mortality s * exp(1 - d r)), but CLIMATE is",
@@ -2080,6 +2084,7 @@ grow <- function(massAttacksDT, dataset, HaPerPixel, growthData, p = NULL, pIdx 
       massAttacksDT[has, greenTreesYr_t := rickerGrowth(dispersers[has], CLIMATE, HaPerPixel, p)] else
       massAttacksDT[has, greenTreesYr_t := booneFitGrowth(dispersers[has], booneS(CLIMATE, pIdx), HaPerPixel, growthData, p,
                                                           crowding = isTRUE(pIdx$booneCrowding),
+                                                          fixedCrowding = pIdx$booneCrowdingFixed %||% 0.03,
                                                           density = if ("NBDISP" %in% names(massAttacksDT))
                                                             NBDISP else dispersers[has])]
   } else {
@@ -2116,12 +2121,14 @@ booneS <- function(climate, pIdx) switch(pIdx$booneClimateInput %||% "survival",
 #' @param p The fitted parameters; the last 2 are p_booneLog10Scale (the curve's trees/ha = 10^it * the data's)
 #'   and p_booneShift (added to log(R)). With both 0 this is xt(dispersers, climate, "Boone2011", HaPerPixel, growthData).
 #' @param crowding TRUE: p has a third, last Boone parameter, p_booneLog10Crowding (log10 of the crowding coefficient,
-#'   Boone's 0.03); FALSE: Boone's 0.03.
-booneFitGrowth <- function(dispersers, climate, HaPerPixel, growthData, p, density = dispersers, crowding = FALSE) {
+#'   Boone's 0.03); FALSE: fixedCrowding.
+#' @param fixedCrowding The crowding coefficient when it is not fitted (parameter booneCrowding; Boone's 0.03).
+booneFitGrowth <- function(dispersers, climate, HaPerPixel, growthData, p, density = dispersers, crowding = FALSE,
+                           fixedCrowding = 0.03) {
   gp <- tail(as.vector(p), if (crowding) 3 else 2)
   N <- 10^gp[1] * density / HaPerPixel
   dispersers * exp(mpbutils::growthFunction(log(N), climate, "Boone2011", growthData,
-                                            crowding = if (crowding) 10^gp[3] else 0.03) + gp[2])
+                                            crowding = if (crowding) 10^gp[3] else fixedCrowding) + gp[2])
 }
 
 hist.DEoptim <- function(DEobj, paramNames) {
@@ -2955,6 +2962,9 @@ paramIndex <- function(dispersalKernel, params) {
   if (isTRUE(params$booneClimateInput %in% c("mortality", "none"))) out$booneClimateInput <- params$booneClimateInput
   ## not counted in nKernelAndExtra: the Boone parameters are appended after it (dispersalFitIndiv)
   if (isTRUE(params$fitBooneCrowding) && identical(params$dataset, "Boone2011fit")) out$booneCrowding <- TRUE
+  ## not a parameter: a fixed crowding coefficient other than Boone's 0.03 (booneFitGrowth)
+  if (!isTRUE(params$fitBooneCrowding) && identical(params$dataset, "Boone2011fit") &&
+      !isTRUE(all.equal(params$booneCrowding %||% 0.03, 0.03))) out$booneCrowdingFixed <- params$booneCrowding
   if (isTRUE(params$conserveDispersers)) {
     if (grepl("weib", tolower(dispersalKernel))) out$conserveDispersers <- TRUE else
       warning("conserveDispersers: only the Weibull kernels conserve dispersers; ", dispersalKernel, " does not")

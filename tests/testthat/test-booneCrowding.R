@@ -27,3 +27,18 @@ test_that("p_booneLog10Crowding = log10(0.03) gives Boone's curve; lower crowdin
   expect_equal(g2 / g0, exp((0.03 - 1e-4) * N^0.85)) # only the crowding term changes
   expect_gt(g2[3] / g0[3], 10)    # 300 trees in 25 ha: Boone's crowding nearly empties it
 })
+
+test_that("booneCrowding fixes the coefficient when it is not fitted; 0 removes the fall at high density", {
+  expect_null(paramIndex("Weibull3", list(dataset = "Boone2011fit", booneCrowding = 0.03))$booneCrowdingFixed)
+  expect_equal(paramIndex("Weibull3", list(dataset = "Boone2011fit", booneCrowding = 0))$booneCrowdingFixed, 0)
+  expect_null(paramIndex("Weibull3", list(dataset = "Boone2011fit", booneCrowding = 0,
+                                          fitBooneCrowding = TRUE))$booneCrowdingFixed)
+  pi0 <- paramIndex("Weibull3", list(dataset = "Boone2011fit", booneClimateInput = "none"))
+  piZ <- paramIndex("Weibull3", list(dataset = "Boone2011fit", booneClimateInput = "none", booneCrowding = 0))
+  pi1 <- paramIndex("Weibull3", list(dataset = "Boone2011fit", booneClimateInput = "none", fitBooneCrowding = TRUE))
+  gZ <- grow(copy(dt), "Boone2011fit", 25, growthData, p = c(1.5, 0.5), pIdx = piZ)$greenTreesYr_t
+  g0 <- grow(copy(dt), "Boone2011fit", 25, growthData, p = c(1.5, 0.5), pIdx = pi0)$greenTreesYr_t
+  N <- 10^1.5 * dt$ATKTREES / 25
+  expect_equal(gZ / g0, exp(0.03 * N^0.85))
+  expect_true(all(diff(gZ / dt$ATKTREES) >= 0)) # per-tree growth never falls with density
+})
