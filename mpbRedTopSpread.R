@@ -28,7 +28,7 @@ defineModule(sim, list(
                   "PredictiveEcology/LandR@development (>= 1.0.7.9007)",
                   "parallelly",
                   "PredictiveEcology/pemisc@development (>= 0.0.3.9001)",
-                  "PredictiveEcology/mpbutils@development (>= 0.1.3.9006)",
+                  "PredictiveEcology/mpbutils@feat/boone-crowding (>= 0.1.3.9008)",
                  "PredictiveEcology/spreadEmulator@development (>= 0.0.1.9000)", "optimParallel", "purrr",
                   "quickPlot", "raster", "RColorBrewer",
                   "PredictiveEcology/reproducible@development (>= 3.3.0.9006)", # 9004: no leaked lock fds (#729); 9006: url folder not doubled (#735)
@@ -137,6 +137,10 @@ defineModule(sim, list(
     defineParameter("fitBooneShift", "logical", TRUE, NA, NA,
                     paste("Boone2011fit: FALSE fixes p_booneShift at 0, so growth is Boone's own curve on the fitted",
                           "density scale (p_booneLog10Scale): growth beyond it is left to immigration.")),
+    defineParameter("fitBooneCrowding", "logical", FALSE, NA, NA,
+                    paste("Boone2011fit: TRUE fits the strength of Boone's crowding term (p_booneLog10Crowding, the",
+                          "log10 of its coefficient, Boone's 0.03; -4 to 0), so the collapse at high density is not",
+                          "tied to the density scale that sets the Allee rise. FALSE: Boone's 0.03.")),
     defineParameter("booneClimateInput", "character", "mortality", NA, NA,
                     paste("Boone2011 / Boone2011fit: what Boone's climate term s gets. Boone's curve lowers growth as s",
                           "rises (mpbutils growthFunction(): emigration mortality s * exp(1 - d r)), but CLIMATE is",
@@ -1643,11 +1647,15 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
     upper <- c(upper, 4, 5, 50)
     HaPerPixel <- prod(terra::res(massAttacksStack)) / 1e4
   } else if (identical(params$dataset, "Boone2011fit")) {
-    ## appended after the kernel's parameters: booneFitGrowth() takes the last 2
+    ## appended after the kernel's parameters: booneFitGrowth() takes the last 2 (3 with fitBooneCrowding)
     p <- c(p, p_booneLog10Scale = 0, p_booneShift = 0)
     fitShift <- !isFALSE(params$fitBooneShift)
     lower <- c(lower, -1, if (fitShift) -2 else 0)
     upper <- c(upper, 3, if (fitShift) 4 else 0) # booneShift's upper was 2: fits sat on it
+    if (isTRUE(pIdx$booneCrowding)) {
+      p <- c(p, p_booneLog10Crowding = log10(0.03)) # Boone's own coefficient
+      lower <- c(lower, -4); upper <- c(upper, 0)
+    }
     HaPerPixel <- prod(terra::res(massAttacksStack)) / 1e4
   }
   growDataset <- params$dataset
@@ -2044,6 +2052,7 @@ grow <- function(massAttacksDT, dataset, HaPerPixel, growthData, p = NULL, pIdx 
     if (is.null(p)) massAttacksDT[, greenTreesYr_t := NA_real_] else if (identical(dataset, "Ricker"))
       massAttacksDT[has, greenTreesYr_t := rickerGrowth(dispersers[has], CLIMATE, HaPerPixel, p)] else
       massAttacksDT[has, greenTreesYr_t := booneFitGrowth(dispersers[has], booneS(CLIMATE, pIdx), HaPerPixel, growthData, p,
+                                                          crowding = isTRUE(pIdx$booneCrowding),
                                                           density = if ("NBDISP" %in% names(massAttacksDT))
                                                             NBDISP else dispersers[has])]
   } else {
@@ -2079,10 +2088,13 @@ booneS <- function(climate, pIdx) switch(pIdx$booneClimateInput %||% "survival",
 #'   own, or growthNeighbourhood's mean over the cells around it (column NBDISP); each cell's own dispersers multiply it.
 #' @param p The fitted parameters; the last 2 are p_booneLog10Scale (the curve's trees/ha = 10^it * the data's)
 #'   and p_booneShift (added to log(R)). With both 0 this is xt(dispersers, climate, "Boone2011", HaPerPixel, growthData).
-booneFitGrowth <- function(dispersers, climate, HaPerPixel, growthData, p, density = dispersers) {
-  gp <- tail(as.vector(p), 2)
+#' @param crowding TRUE: p has a third, last Boone parameter, p_booneLog10Crowding (log10 of the crowding coefficient,
+#'   Boone's 0.03); FALSE: Boone's 0.03.
+booneFitGrowth <- function(dispersers, climate, HaPerPixel, growthData, p, density = dispersers, crowding = FALSE) {
+  gp <- tail(as.vector(p), if (crowding) 3 else 2)
   N <- 10^gp[1] * density / HaPerPixel
-  dispersers * exp(mpbutils::growthFunction(log(N), climate, "Boone2011", growthData) + gp[2])
+  dispersers * exp(mpbutils::growthFunction(log(N), climate, "Boone2011", growthData,
+                                            crowding = if (crowding) 10^gp[3] else 0.03) + gp[2])
 }
 
 hist.DEoptim <- function(DEobj, paramNames) {
@@ -2860,6 +2872,8 @@ paramIndex <- function(dispersalKernel, params) {
   if (is.finite(params$maxGrowthRate %||% Inf)) out$maxGrowthRate <- params$maxGrowthRate
   ## not a parameter either: the kernel's spread reads it (argsSetup())
   if (isTRUE(params$booneClimateInput %in% c("mortality", "none"))) out$booneClimateInput <- params$booneClimateInput
+  ## not counted in nKernelAndExtra: the Boone parameters are appended after it (dispersalFitIndiv)
+  if (isTRUE(params$fitBooneCrowding) && identical(params$dataset, "Boone2011fit")) out$booneCrowding <- TRUE
   if (isTRUE(params$conserveDispersers)) {
     if (grepl("weib", tolower(dispersalKernel))) out$conserveDispersers <- TRUE else
       warning("conserveDispersers: only the Weibull kernels conserve dispersers; ", dispersalKernel, " does not")

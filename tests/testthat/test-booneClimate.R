@@ -6,7 +6,7 @@ for (e in parse(modFile, keep.source = FALSE))
     eval(e, environment())
 library(data.table)
 ## stand-in for the Boone curve: returns the s it was given, so the test sees what grow() passes it
-booneFitGrowth <- function(dispersers, climate, HaPerPixel, growthData, p, density) climate
+booneFitGrowth <- function(dispersers, climate, HaPerPixel, growthData, p, density, ...) climate
 
 test_that("grow() gives Boone 1 - survival only with booneClimateInput = 'mortality'", {
   dt <- data.table(pixel = 1:2, ATKTREES = c(5, 5), CLIMATE = c(0.1, 0.8))

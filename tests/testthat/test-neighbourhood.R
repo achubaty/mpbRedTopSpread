@@ -23,7 +23,7 @@ test_that("neighbourhoodDispersers is the 3 x 3 mean of attacks less controlled,
 test_that("booneFitGrowth uses the density for the rate and the cell's own dispersers as the multiplier", {
   skip_if_not_installed("mpbutils")
   gd <- data.frame(year = 1, x = 1)
-  local_mocked_bindings(growthFunction = function(logN, climate, dataset, growthData) -0.1 * logN,
+  local_mocked_bindings(growthFunction = function(logN, climate, dataset, growthData, ...) -0.1 * logN,
                         .package = "mpbutils")
   p <- c(0, 0)
   expect_equal(booneFitGrowth(10, 0, 25, gd, p, density = 50), 10 * exp(-0.1 * log(50 / 25)))
