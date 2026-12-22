@@ -157,7 +157,10 @@ defineModule(sim, list(
                           "immigration' scenario: a window's fitted immigrants may be a one-off pulse (BC into Kevan's",
                           "area, 2009). Outputs end in _noImmigration. The fit is unchanged.")),
     defineParameter("hostDepletion", "character", "stems", NA, NA,
-                    paste("'stems': the host per ha of full pine is stemsPerHaAvg, the pine stems (the correction,",
+                    paste("'fitFraction': as 'fit', and a cell's expected attacks are multiplied by the share of",
+                          "its susceptible pine still standing (1 - its attacks so far / (pine share x fitted host x",
+                          "ha)), in the fit and in forecasts, so the fit learns the host from how attacked cells",
+                          "respond. 'stems': the host per ha of full pine is stemsPerHaAvg, the pine stems (the correction,",
                           "2026-12-21). 'fixed' (forecasts before then; outputs end in _hostRuns): it comes from",
                           "yearsToExhaustHost, about 6 attacks per ha in Kevan's area, which emptied the most-attacked",
                           "cells in one forecast year. 'fit': it is fitted with the",
@@ -541,7 +544,7 @@ dispersalFit <- function(sim) {
                                                         massAttacksDT = sim$massAttacksDT[layerName %in% keepLayers],
                                                         massAttacksStack = sim$massAttacksStack[[keepLayers]],
                                                         growthData = mod$growthData,
-                                                        hostCumDT = if (identical(Par$hostDepletion, "fit"))
+                                                        hostCumDT = if (Par$hostDepletion %in% c("fit", "fitFraction"))
                                                           hostCumAttacks(sim$massAttacksDT, Par$colNameForPrediction),
                                                         seedMembers = seedMembersFor(Par$seedFits, dirname(outputPath(sim)),
                                                                                      start, end),
@@ -2570,7 +2573,7 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
   ## fits since 2026-12-11 search log10(mean distance); their bounds say so (log10 of 250 m is 2.4)
   if (tail(DEout, 1)$member$upper[1] < 10) p[1] <- 10^p[1]
   if (!immigrationOn && !is.null(pIdx$immigrants)) p[[pIdx$immigrants]] <- 0 # forecastImmigration = FALSE: no immigrants
-  if (is.null(hostPerHa)) { # hostDepletion = "fit"
+  if (is.null(hostPerHa)) { # hostDepletion = "fit" or "fitFraction"
     hostPerHa <- 10^p[[pIdx$host]]
     message("Host for depletion (fitted): ", signif(hostPerHa, 3), " attacks per ha of full pine")
   }
@@ -2596,6 +2599,12 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
   yrsToRm <- data.table(yrToRmPine = seq(earliestYear, currentYear))
   set(yrsToRm, NULL, "yrToRmPineCh", sapply(yrsToRm$yrToRmPine, grep, x = allNams, value = TRUE))
   if (!hostDepletionOn) yrsToRm <- yrsToRm[0] # forecastHostDepletion = FALSE: no pine removed
+  ## hostDepletion = "fitFraction": each forecast year's attacks scale with the pine left over the pine at the start
+  ## (the host and the observed attacks up to the forecast start, as in the fit; then the forecast's own attacks)
+  pineStart <- if (isTRUE(pIdx$hostFraction)) {
+    if (terra::nlyr(propPineRas) > 1) stop("hostDepletion = 'fitFraction' needs a single pine layer")
+    terra::values(propPineRas, mat = FALSE)
+  }
   for (row in seq_len(NROW(yrsToRm)))  {
     colsToKeep <- c("pixel", colNameForPrediction) # in massAttacksDT, it is singular -- pixel
     ## one observed year per pass (every pass used to remove all the years again)
@@ -2683,7 +2692,12 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
       maxDistance = maxDistance,
       # objFunValOnFail = 1e3,
       omitPastPines = omitPastPines,
-      mode = "predict", likelihoodCells = likelihoodCells, pIdx = pIdx
+      mode = "predict", likelihoodCells = likelihoodCells, pIdx = pIdx,
+      hostLeft = if (!is.null(pineStart)) {
+        h <- terra::values(propPineRas, mat = FALSE) / pineStart
+        h[!is.finite(h)] <- 1 # no pine in the map: nothing to deplete (hostLeftFraction())
+        if (hostDepletionOn) h else NULL
+      }
     ) |> Cache(useCache = identical(py, 1L),
                omitArgs = c("quotedSpread", "propPineRas", "windDirStack", "windSpeedStack", "rasTemplate"),
                .cacheExtra = digs, verbose = 0)
@@ -2859,7 +2873,7 @@ addGrowthCovariates <- function(dt, growthCovDT) {
 paramIndex <- function(dispersalKernel, params) {
   i <- kernelParamCount(dispersalKernel)
   out <- list()
-  if (identical(params$hostDepletion, "fit")) out$host <- (i <- i + 1L)
+  if (isTRUE(params$hostDepletion %in% c("fit", "fitFraction"))) out$host <- (i <- i + 1L)
   if (isTRUE(params$fitNBsize)) out$nbSize <- (i <- i + 1L)
   if (isTRUE(params$stayHome)) out$stayHome <- (i <- i + 1L)
   if (isTRUE(params$immigration)) {
@@ -2872,6 +2886,8 @@ paramIndex <- function(dispersalKernel, params) {
     i <- i + length(covs)
   }
   out$nKernelAndExtra <- i
+  ## not a parameter: with hostDepletion "fitFraction", attacks scale with the susceptible pine left (objFunInner)
+  if (identical(params$hostDepletion, "fitFraction")) out$hostFraction <- TRUE
   ## not a parameter: grow()'s cap, carried with the indices to the fit's and the forecast's grow() calls
   if (is.finite(params$maxGrowthRate %||% Inf)) out$maxGrowthRate <- params$maxGrowthRate
   ## not a parameter either: the kernel's spread reads it (argsSetup())
@@ -2914,8 +2930,8 @@ forecastHostPerHa <- function(hostDepletion, stemsPerHaAvg, fixedHost) {
          stems = {message("Host for depletion: ", stemsPerHaAvg, " pine stems per ha of full pine (stemsPerHaAvg)")
            stemsPerHaAvg},
          fixed = fixedHost,
-         fit = NULL,
-         stop("hostDepletion must be 'stems', 'fixed' or 'fit', not ", hostDepletion))
+         fit = , fitFraction = NULL,
+         stop("hostDepletion must be 'stems', 'fixed', 'fit' or 'fitFraction', not ", hostDepletion))
 }
 
 ## `hostPerHa`: the attacks a hectare of full pine absorbs before its host is gone, in the attack data's

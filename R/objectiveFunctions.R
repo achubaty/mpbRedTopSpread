@@ -117,7 +117,8 @@ objFunInner <- function(
   HaPerPixel = NULL, # non-NULL: the growth is fitted ("Ricker", "Boone2011fit"), so regrow from p
   growDataset = "Ricker",
   growthData = NULL,
-  hostCumDT = NULL, pIdx = NULL, hostHaPerPixel = NULL # pIdx: paramIndex(); hostCumDT: hostDepletion = "fit"
+  hostCumDT = NULL, pIdx = NULL, hostHaPerPixel = NULL, # pIdx: paramIndex(); hostCumDT: hostDepletion = "fit"
+  hostLeft = NULL # hostDepletion = "fitFraction", predict: each cell's share of its susceptible pine still standing
 ) {
 
   mode <- mode[1]
@@ -152,7 +153,10 @@ objFunInner <- function(
   # this env has all the list(...), plus inherits the environment(), meaning all the objs & args above
 
   dots <- list(...)
-  if (!is.null(hostCumDT)) {
+  if (isTRUE(pIdx$hostFraction) && is.null(hostLeft) && !is.null(hostCumDT))
+    hostLeft <- hostLeftFraction(terra::values(dots$propPineRas, mat = FALSE), hostCumDT[layerName == t0],
+                                 10^p[[pIdx$host]] * hostHaPerPixel)
+  if (!is.null(hostCumDT) && !isTRUE(pIdx$hostFraction)) {
     ## the host left at t0: each cell's pine less its observed attacks so far, at the fitted host per ha
     cum <- hostCumDT[layerName == t0]
     pine <- terra::values(dots$propPineRas, mat = FALSE)
@@ -188,6 +192,8 @@ objFunInner <- function(
     w <- exp(-p[[pIdx$immigrantDecay]] * xKm)
     expectedNum <- expectedNum + (10^p[[pIdx$immigrants]] - 1) * w / sum(w)
   }
+  ## hostDepletion = "fitFraction": a cell's attacks scale with the share of its susceptible pine still standing
+  if (!is.null(hostLeft)) expectedNum <- expectedNum * hostLeft[toCells]
 
   # Rescale -- we are interested in the distribution, not the absolute values -- maybe?: TODO
   ## "allPine": the post-growth dispersers are distributed by each cell's share, and no more (no multiplier)
@@ -215,4 +221,16 @@ objFunInner <- function(
     # out <- rnbinom(n = length(expectedNum), mu = expectedNum*p_rescaler, size = 0.2)
   }
   return(out)
+}
+
+## hostDepletion = "fitFraction": each cell's share of its susceptible pine still standing at t0. pine: the cells'
+## pine shares (full grid); cum: the cells' observed attacks up to and including t0 (pixel, cum; controlled trees
+## count, as they are cut); hostPerCell: the susceptible trees in a cell of full pine (fitted host per ha x ha).
+## Cells with no pine in the map have no host to deplete: share 1.
+hostLeftFraction <- function(pine, cum, hostPerCell) {
+  out <- rep(1, length(pine))
+  i <- cum$pixel[is.finite(pine[cum$pixel]) & pine[cum$pixel] > 0]
+  c0 <- cum$cum[match(i, cum$pixel)]
+  out[i] <- pmax(0, 1 - c0 / (pine[i] * hostPerCell))
+  out
 }
