@@ -1069,6 +1069,7 @@ Validate <- function(sim) {
   forecastsAll <- list()
   scoresAll <- list()
   sizesAll <- list()
+  if (!length(Par$suppressionScenarios)) stop("suppressionScenarios is empty: give at least one, e.g. 'none'")
   for (suppression in Par$suppressionScenarios) {
     outs <- parFun(rownum = seq_len(NROW(veShort)),
              function(rownum) {
