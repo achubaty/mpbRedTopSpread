@@ -100,13 +100,17 @@ defineModule(sim, list(
                     paste("validate: Kevan Rastello's management score (MPBforecasting::get_custom_metric), the",
                           "percent of a forecast year's observed infestations in the scoreTopN cells with the",
                           "highest forecast. Several values give one column each.")),
-    defineParameter("suppressionScenarios", "character", c("none", "treatLargest"), NA, NA,
+    defineParameter("suppressionScenarios", "character", c("none", "treatLargest", "treatShare"), NA, NA,
                     paste("validate: each fitted window is forecast once per scenario (column Suppression in its",
                           "outputs). 'none': no control in forecast years. 'treatLargest': each forecast year the",
                           "most-attacked cells have part of their attacks controlled (no beetles from them): the",
                           "number of cells is the mean of Kevan's treated cells per year in the window's own years,",
                           "scaled by study area; the part is the mean controlled share of his treated cells in",
-                          "those years. Kevan's area keeps its observed control in the forecast start year.")),
+                          "those years. 'treatShare': each forecast year the same controlled share of a treated",
+                          "cell, applied to the most-attacked cells until the controlled attacks reach the share of",
+                          "all attacks Kevan controlled in the window's own years; the number of cells grows and",
+                          "shrinks with the outbreak. Kevan's area keeps its observed control in the forecast start",
+                          "year.")),
     defineParameter("stemsPerHaAvg", "integer", 1125L, NA, NA,
                     paste("The average number of pine stems per ha in the study area.",
                           "Taken from Whitehead & Russo (2005), Cooke & Carroll (2017).")),
@@ -1044,7 +1048,9 @@ Validate <- function(sim) {
   ## (his grid is 500 m, 0.25 km2 a cell); 1 on his own data.
   k <- as.data.table(sf::st_drop_geometry(sf::st_as_sf(sim$pointsA)))
   kevanControl <- k[, .(treatedCells = sum(controlled > 0, na.rm = TRUE),
-                        sumProp = sum(pmin(controlled / infestations, 1)[controlled > 0], na.rm = TRUE)), by = year]
+                        sumProp = sum(pmin(controlled / infestations, 1)[controlled > 0], na.rm = TRUE),
+                        sumControlled = sum(pmin(controlled, infestations), na.rm = TRUE),
+                        sumInfestations = sum(infestations, na.rm = TRUE)), by = year]
   areaRatio <- if (isFALSE(Par$useKevan)) {
     studyKm2 <- sum(!is.na(terra::values(sim$rasterToMatch, mat = FALSE))) * prod(terra::res(sim$rasterToMatch)) / 1e6
     cellKm2 <- prod(terra::res(sim$massAttacksStack)) / 1e6
@@ -2621,6 +2627,17 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
   ## The forecast start keeps its observed control (Kevan's area); without records it is treated the same way.
   nTreat <- 0
   propTreat <- 0
+  shareTreat <- NULL
+  if (identical(suppression, "treatShare")) {
+    kc <- kevanControl[year >= StartTrainingYear & year <= EndTrainingYear]
+    propTreat <- sum(kc$sumProp) / max(sum(kc$treatedCells), 1)
+    shareTreat <- sum(kc$sumControlled) / max(sum(kc$sumInfestations), 1)
+    message("Simulated suppression: ", round(shareTreat, 2), " of all attacks controlled a year, ",
+            round(propTreat, 2), " of each treated cell, most-attacked first (Kevan's records ",
+            StartTrainingYear, "-", EndTrainingYear, ")")
+    if (!"CONTROLLED" %in% names(maDTOrig))
+      maDT <- treatShare(maDT, shareTreat, propTreat)
+  }
   if (identical(suppression, "treatLargest")) {
     kc <- kevanControl[year >= StartTrainingYear & year <= EndTrainingYear]
     nTreat <- round(mean(kc$treatedCells) * areaRatio)
@@ -2737,6 +2754,7 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
       layerName = t1Nam
     )
     if (nTreat > 0) maDTNew <- treatLargest(maDTNew, nTreat, propTreat)
+    if (!is.null(shareTreat)) maDTNew <- treatShare(maDTNew, shareTreat, propTreat)
     if (!is.null(growthCovDT)) maDTNew <- addGrowthCovariates(maDTNew, growthCovDT)
     xys <- terra::xyFromCell(climateSuitabilityMaps[[t1Nam]], cell = predNoZeros[[pixelName]])
     maDT <- data.table(maDTNew, xys)
@@ -2787,6 +2805,19 @@ treatLargest <- function(dt, nTreat, propTreat) {
   ctl <- numeric(NROW(dt))
   top <- head(order(dt$ATKTREES, decreasing = TRUE), nTreat)
   ctl[top] <- dt$ATKTREES[top] * propTreat
+  set(dt, NULL, "CONTROLLED", ctl)
+  dt
+}
+
+## Simulated suppression: propTreat of a cell's attacks controlled, most-attacked cells first, until
+## shareTreat of all attacks are controlled (the last cell partly)
+treatShare <- function(dt, shareTreat, propTreat) {
+  ctl <- numeric(NROW(dt))
+  o <- order(dt$ATKTREES, decreasing = TRUE)
+  want <- shareTreat * sum(dt$ATKTREES)
+  cellCtl <- dt$ATKTREES[o] * propTreat
+  before <- cumsum(cellCtl) - cellCtl
+  ctl[o] <- pmax(0, pmin(cellCtl, want - before))
   set(dt, NULL, "CONTROLLED", ctl)
   dt
 }
