@@ -110,7 +110,10 @@ defineModule(sim, list(
                           "cell, applied to the most-attacked cells until the controlled attacks reach the share of",
                           "all attacks Kevan controlled in the window's own years; the number of cells grows and",
                           "shrinks with the outbreak. Kevan's area keeps its observed control in the forecast start",
-                          "year.")),
+                          "year. Counterfactual (not in the default): 'noControl': no control at all, the forecast",
+                          "start year's observed control removed too; 'actualShare': each forecast year Kevan's own",
+                          "share for that year (as treatShare, with that year's controlled share of all attacks and",
+                          "of a treated cell). Yearly totals of each scenario go to outbreakSize_<run>.csv.")),
     defineParameter("stemsPerHaAvg", "integer", 1125L, NA, NA,
                     paste("The average number of pine stems per ha in the study area.",
                           "Taken from Whitehead & Russo (2005), Cooke & Carroll (2017).")),
@@ -1027,6 +1030,8 @@ Validate <- function(sim) {
   # }
   ve <- validationExperiment[, ..colsToKeep]
   ve <- na.omit(ve)
+  if (!all(is.na(Par$windowsToFit))) # the forecasts and scores of the same windows only
+    ve <- ve[paste0(startLabel, "_", endLabel) %in% Par$windowsToFit]
 
   setorderv(ve, "PredictedYear", order = -1L)
   veShort <- ve[, .SD[1], by = file]
@@ -1059,6 +1064,7 @@ Validate <- function(sim) {
 
   forecastsAll <- list()
   scoresAll <- list()
+  sizesAll <- list()
   for (suppression in Par$suppressionScenarios) {
     outs <- parFun(rownum = seq_len(NROW(veShort)),
              function(rownum) {
@@ -1117,6 +1123,7 @@ Validate <- function(sim) {
     summ[, PredictedYear := as.integer(gsub("X", "", predictYear))]
     setorderv(summ, "PredictedYear")
     os <- summ[, .(outbreakSize = mean(outbreakSize)), by = "PredictedYear"]
+    sizesAll[[suppression]] <- summ[, .(file = basename(file), PredictedYear, outbreakSize)]
 
     plot(summ$PredictedYear, summ$outbreakSize, type = "n", ylab = "Outbreak size", log = "y")
     for (i in unique(summ$file)) {
@@ -1164,6 +1171,13 @@ Validate <- function(sim) {
   outSuffix <- paste0(if (isFALSE(Par$forecastHostDepletion)) "_noDepletion", # keeps the default outputs
                       if (isTRUE(Par$forecastHostDepletion) && identical(Par$hostDepletion, "fixed")) "_hostRuns",
                       if (isFALSE(Par$forecastImmigration)) "_noImmigration")
+  if (!setequal(Par$suppressionScenarios, c("none", "treatLargest", "treatShare")))
+    outSuffix <- paste0(outSuffix, "_", paste(Par$suppressionScenarios, collapse = "_"))
+  ## every forecast year (the forecasts below keep horizons 1, 2, 5 and 10 only), with the observed total
+  obsSize <- data.table(PredictedYear = as.integer(sub("X", "", names(sim$massAttacksStack))),
+                        observed = terra::global(sim$massAttacksStack, "sum", na.rm = TRUE)[[1]])
+  sizes <- obsSize[rbindlist(sizesAll, idcol = "Suppression"), on = "PredictedYear"]
+  data.table::fwrite(sizes, file.path(outputPath(sim), paste0("outbreakSize_", Par$.runName, outSuffix, ".csv")))
   fn <- file.path(outputPath(sim), paste0("CCM_forecasts_", Par$.runName, outSuffix, ".csv"))
   data.table::fwrite(sim$forecastsForKevan, fn)
   message("Wrote ", NROW(sim$forecastsForKevan), " rows (", NROW(windows), " windows x ",
@@ -2628,6 +2642,18 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
   nTreat <- 0
   propTreat <- 0
   shareTreat <- NULL
+  shareByYear <- NULL
+  if (identical(suppression, "noControl") && "CONTROLLED" %in% names(maDT))
+    set(maDT, NULL, "CONTROLLED", 0)
+  if (identical(suppression, "actualShare")) {
+    shareByYear <- kevanControl[, .(year, share = sumControlled / pmax(sumInfestations, 1),
+                                    prop = sumProp / pmax(treatedCells, 1))]
+    message("Simulated suppression: each year's own controlled share of attacks (Kevan's records)")
+    if (!"CONTROLLED" %in% names(maDTOrig)) {
+      sy <- shareByYear[year == EndTrainingYear]
+      if (NROW(sy)) maDT <- treatShare(maDT, sy$share, sy$prop)
+    }
+  }
   if (identical(suppression, "treatShare")) {
     kc <- kevanControl[year >= StartTrainingYear & year <= EndTrainingYear]
     propTreat <- sum(kc$sumProp) / max(sum(kc$treatedCells), 1)
@@ -2755,6 +2781,10 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
     )
     if (nTreat > 0) maDTNew <- treatLargest(maDTNew, nTreat, propTreat)
     if (!is.null(shareTreat)) maDTNew <- treatShare(maDTNew, shareTreat, propTreat)
+    if (!is.null(shareByYear)) {
+      sy <- shareByYear[year == as.integer(sub("X", "", t1Nam))]
+      if (NROW(sy)) maDTNew <- treatShare(maDTNew, sy$share, sy$prop)
+    }
     if (!is.null(growthCovDT)) maDTNew <- addGrowthCovariates(maDTNew, growthCovDT)
     xys <- terra::xyFromCell(climateSuitabilityMaps[[t1Nam]], cell = predNoZeros[[pixelName]])
     maDT <- data.table(maDTNew, xys)
