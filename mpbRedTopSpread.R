@@ -28,7 +28,7 @@ defineModule(sim, list(
                   "PredictiveEcology/LandR@development (>= 1.0.7.9007)",
                   "parallelly",
                   "PredictiveEcology/pemisc@development (>= 0.0.3.9001)",
-                  "PredictiveEcology/mpbutils@feat/boone-crowding (>= 0.1.3.9008)",
+                  "PredictiveEcology/mpbutils@development (>= 0.1.3.9008)",
                  "PredictiveEcology/spreadEmulator@development (>= 0.0.1.9000)", "optimParallel", "purrr",
                   "quickPlot", "raster", "RColorBrewer",
                   "PredictiveEcology/reproducible@development (>= 3.3.0.9006)", # 9004: no leaked lock fds (#729); 9006: url folder not doubled (#735)
