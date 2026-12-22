@@ -156,8 +156,11 @@ defineModule(sim, list(
                     paste("validate: FALSE forecasts with no immigrants (p_log10ImmigrantsPlus1 set to 0), a 'no further",
                           "immigration' scenario: a window's fitted immigrants may be a one-off pulse (BC into Kevan's",
                           "area, 2009). Outputs end in _noImmigration. The fit is unchanged.")),
-    defineParameter("hostDepletion", "character", "fixed", NA, NA,
-                    paste("'fixed': the host per ha comes from yearsToExhaustHost. 'fit': it is fitted with the",
+    defineParameter("hostDepletion", "character", "stems", NA, NA,
+                    paste("'stems': the host per ha of full pine is stemsPerHaAvg, the pine stems (the correction,",
+                          "2026-12-21). 'fixed' (forecasts before then; outputs end in _hostRuns): it comes from",
+                          "yearsToExhaustHost, about 6 attacks per ha in Kevan's area, which emptied the most-attacked",
+                          "cells in one forecast year. 'fit': it is fitted with the",
                           "kernel (p_log10HostPerHa, attacks per ha of full pine in the attack data's units): the",
                           "fit removes each cell's observed attacks up to a transition's first year from its pine",
                           "before dispersing, and prediction uses the fitted value. The upper bound means no",
@@ -1020,9 +1023,9 @@ Validate <- function(sim) {
 
   setorderv(ve, "PredictedYear", order = -1L)
   veShort <- ve[, .SD[1], by = file]
-  hostPerHa <- if (identical(Par$hostDepletion, "fit")) NULL else # from each fit's p, in predictInner
-    hostAttacksPerHa(sim$massAttacksDT, sim$propPineRas, Par$yearsToExhaustHost,
-                     colNameForPrediction = Par$colNameForPrediction)
+  hostPerHa <- forecastHostPerHa(Par$hostDepletion, Par$stemsPerHaAvg,
+                                 hostAttacksPerHa(sim$massAttacksDT, sim$propPineRas, Par$yearsToExhaustHost,
+                                                  colNameForPrediction = Par$colNameForPrediction))
 
   #if () {
   ## cropTo/maskTo/projectTo, not `to` (which they abbreviate): LandR passes its rasterToMatch as `to`
@@ -1150,6 +1153,7 @@ Validate <- function(sim) {
   }
   sim$forecastsForKevan <- rbindlist(forecastsAll, idcol = "Suppression")
   outSuffix <- paste0(if (isFALSE(Par$forecastHostDepletion)) "_noDepletion", # keeps the default outputs
+                      if (isTRUE(Par$forecastHostDepletion) && identical(Par$hostDepletion, "fixed")) "_hostRuns",
                       if (isFALSE(Par$forecastImmigration)) "_noImmigration")
   fn <- file.path(outputPath(sim), paste0("CCM_forecasts_", Par$.runName, outSuffix, ".csv"))
   data.table::fwrite(sim$forecastsForKevan, fn)
@@ -2900,6 +2904,18 @@ hostAttacksPerHa <- function(massAttacksDT, propPineRas, years = c(5, 6), colNam
   message("Host for depletion: ", signif(out, 3), " attacks per ha of full pine (from ", sum(ok),
           " runs of ", paste(years, collapse = " or "), " attacked years)")
   out
+}
+
+## The host per ha of full pine that forecasts deplete, by hostDepletion: "stems" the pine stems per ha
+## (stemsPerHaAvg); "fixed" the attacks over observed runs (fixedHost, from hostAttacksPerHa(), evaluated only
+## then); "fit" NULL (each fit's own, in predictInner)
+forecastHostPerHa <- function(hostDepletion, stemsPerHaAvg, fixedHost) {
+  switch(hostDepletion,
+         stems = {message("Host for depletion: ", stemsPerHaAvg, " pine stems per ha of full pine (stemsPerHaAvg)")
+           stemsPerHaAvg},
+         fixed = fixedHost,
+         fit = NULL,
+         stop("hostDepletion must be 'stems', 'fixed' or 'fit', not ", hostDepletion))
 }
 
 ## `hostPerHa`: the attacks a hectare of full pine absorbs before its host is gone, in the attack data's
