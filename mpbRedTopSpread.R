@@ -1207,8 +1207,7 @@ Validate <- function(sim) {
   kXY <- unique(cbind(as.data.table(sf::st_drop_geometry(sf::st_as_sf(sim$pointsA)))[, .(CellID = cellID)],
                       sf::st_coordinates(sf::st_as_sf(sim$pointsA))))
   kNbr <- kXY[kObs, on = "CellID"][, CCM := {
-    r <- terra::rast(data.frame(X, Y, CCM), type = "xyz")
-    neighbourTieBreak(r)[terra::cellFromXY(r, cbind(X, Y))]
+    neighbourTieBreakXY(X, Y, CCM)
   }, by = EndTrainingYear][, .(CellID, EndTrainingYear, CCM)]
   fkNbr <- kNbr[forecastsAll[[1]][, -"CCM"], on = c("CellID", "EndTrainingYear")]
   set(fkNbr, which(is.na(fkNbr$CCM)), "CCM", 0)
@@ -1984,6 +1983,19 @@ neighbourTieBreak <- function(r, sigma = 1000) {
   r <- terra::setValues(terra::rast(r), v)
   nb <- terra::values(terra::focal(r, terra::focalMat(r, sigma, "Gauss"), fun = "sum", na.rm = TRUE), mat = FALSE)
   nb[is.na(nb)] <- 0
+  if (max(nb) > 0) v + 1e-6 * nb / max(nb) else v
+}
+
+#' neighbourTieBreak for points (Kevan's cells, whose coordinates need not form an exact grid in the run's CRS):
+#' the Gaussian-weighted sum over all points, by distance, in chunks of rows
+neighbourTieBreakXY <- function(x, y, v, sigma = 1000, chunk = 500) {
+  v[is.na(v)] <- 0
+  src <- which(v > 0)
+  nb <- numeric(length(v))
+  if (length(src)) for (i in split(seq_along(v), ceiling(seq_along(v) / chunk))) {
+    d2 <- outer(x[i], x[src], "-")^2 + outer(y[i], y[src], "-")^2
+    nb[i] <- as.vector(exp(-d2 / (2 * sigma^2)) %*% v[src])
+  }
   if (max(nb) > 0) v + 1e-6 * nb / max(nb) else v
 }
 

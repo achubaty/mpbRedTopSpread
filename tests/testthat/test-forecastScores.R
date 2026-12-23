@@ -2,7 +2,7 @@
 modFile <- test_path("..", "..", "mpbRedTopSpread.R")
 exprs <- parse(modFile, keep.source = FALSE)
 wanted <- c("pixelName", "predObsMetrics", "forecastWindowCols", "scoreForecasts", "kevanForecastObs",
-            "wholeAreaScores", "captureArea", "neighbourTieBreak")
+            "wholeAreaScores", "captureArea", "neighbourTieBreak", "neighbourTieBreakXY")
 for (e in exprs)
   if (is.call(e) && identical(e[[1]], as.name("<-")) && as.character(e[[2]]) %in% wanted)
     eval(e, environment())
@@ -75,4 +75,17 @@ test_that("neighbourTieBreak keeps last year's order and ranks empty cells by ne
   vals[1] <- 300; expect_true(neighbourTieBreak(terra::setValues(r, vals))[1] > 300) # breaks ties at any size
   z <- terra::rast(r); z[] <- 0
   expect_equal(neighbourTieBreak(z), rep(0, 49))
+})
+
+test_that("neighbourTieBreakXY matches the raster version on a grid, and works off a grid", {
+  vals <- rep(0, 49); vals[22] <- 5; vals[28] <- 4
+  r <- terra::rast(nrows = 7, ncols = 7, xmin = 0, xmax = 3500, ymin = 0, ymax = 3500, crs = "EPSG:3400",
+                   vals = vals)
+  xy <- terra::xyFromCell(r, 1:49)
+  v <- neighbourTieBreakXY(xy[, 1], xy[, 2], vals, chunk = 10)
+  expect_equal(order(v), order(neighbourTieBreak(r)))  # the raster version cuts the kernel at 3 sd
+  expect_true(all(abs(v - vals) <= 1e-6 + 1e-12))
+  v2 <- neighbourTieBreakXY(xy[, 1] + runif(49, -0.3, 0.3), xy[, 2], vals) # not an exact grid
+  expect_equal(order(v2)[47:49], order(v)[47:49])
+  expect_equal(neighbourTieBreakXY(1:3, 1:3, c(0, 0, 0)), c(0, 0, 0))
 })
