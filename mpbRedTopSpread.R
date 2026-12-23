@@ -163,6 +163,11 @@ defineModule(sim, list(
                           "mpbutils::kernelSpreadCpp(normalize = TRUE); without it a source sent out 0.2 to 3 times its",
                           "dispersers. Weibull kernels only (the others are not corrected). FALSE: the uncorrected kernel",
                           "of the fits before 2026-12-20.")),
+    defineParameter("forecastWind", "character", "meanToEnd", NA, NA,
+                    paste("validate: the wind each forecast year disperses with. 'meanToEnd' (default): the mean",
+                          "wind vector (speed x direction) of the flight years up to the window's last year, the",
+                          "weather known when the forecast is made. 'observed': each forecast year's own observed",
+                          "wind (perfect weather foresight; the forecasts before 2026-12-23).")),
     defineParameter("forecastRounding", "logical", FALSE, NA, NA,
                     paste("validate: FALSE (default) forecasts the expected attacks, as the fit's likelihood uses them,",
                           "and grows every cell with any. TRUE: the forecasts before 2026-12-23, each year's expected",
@@ -1108,7 +1113,8 @@ Validate <- function(sim) {
                           hostDepletionOn = Par$forecastHostDepletion,
                           immigrationOn = Par$forecastImmigration,
                           growthNeighbourhood = Par$growthNeighbourhood,
-                          forecastRounding = Par$forecastRounding) |>
+                          forecastRounding = Par$forecastRounding,
+                          forecastWind = Par$forecastWind) |>
                  Cache(omitArgs = c("quotedSpread", "propPineRas", "massAttacksDT", "massAttacksStack",
                                     "windDirStack", "windSpeedStack", "climateSuitabilityMaps",
                                     "rasTemplate", "simEnvir"),
@@ -2658,7 +2664,8 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
                          dispersalKernel, thresholdPineProportion, likelihoodCells, dig,
                          outputPath, currentModule, objFunInner, growthCovDT = NULL,
                          suppression = "none", kevanControl = NULL, areaRatio = 1, hostDepletionOn = TRUE,
-                         growthNeighbourhood = 1L, immigrationOn = TRUE, forecastRounding = FALSE) {
+                         growthNeighbourhood = 1L, immigrationOn = TRUE, forecastRounding = FALSE,
+                         forecastWind = "observed") {
   DEout <- readRDS(file)
   maDTOrig <- copy(massAttacksDT)
   attackedTreesName <- colNameForPrediction
@@ -2755,6 +2762,10 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
   growYearLabel <- endLabel
 
   fitLabel <- paste(startLabel, "to", endLabel)
+  if (identical(forecastWind, "meanToEnd")) {
+    mw <- meanWind(windDirStack, windSpeedStack, EndTrainingYear)
+    message("Forecast wind: the mean wind vector of flight years ", mw$years, " (forecastWind = 'meanToEnd')")
+  }
   dt <- list()
   for (py in seq_along(predictYears)) {
     startPineProp <- round(mean(propPineRas[], na.rm = TRUE), 3)
@@ -2793,7 +2804,8 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
     rasTemplate <- terra::rast(massAttacksStack[[1]])
     rasTemplate <- setValues(rasTemplate, values = NA)
     digs <- c(list(dig, tFlightNam), if (!hostDepletionOn) "noHostDepletion",
-              if (!immigrationOn) "noImmigration") # propPineRas is omitted from the key
+              if (!immigrationOn) "noImmigration", # propPineRas is omitted from the key
+              if (identical(forecastWind, "meanToEnd")) list("meanWind", EndTrainingYear)) # so are the winds
     if (endLabel == "X2012" && startLabel == "X2010") {
       # browser() # why is this objFunInner producing all zeros?
       # debug(objFunInner)
@@ -2805,8 +2817,8 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
       t0, tEnd, tFlight,
       rasterTemplate = rasTemplate,
       massAttacksDT = massAttacksDT_t0_1Yr,
-      windDirStack = windDirStack[[tFlightNam]],
-      windSpeedStack = windSpeedStack[[tFlightNam]],
+      windDirStack = if (identical(forecastWind, "meanToEnd")) mw$dir else windDirStack[[tFlightNam]],
+      windSpeedStack = if (identical(forecastWind, "meanToEnd")) mw$speed else windSpeedStack[[tFlightNam]],
       propPineRas = propPineRas,
       p = p, dispersalKernel = dispersalKernel,
       maxDistance = maxDistance,
@@ -2888,6 +2900,22 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
 }
 
 
+
+## forecastWind = "meanToEnd": per cell, the mean wind vector over the flight years up to endYear (the layers
+## named by year), as a direction (degrees, the convention of windDirStack) and a speed (its length)
+meanWind <- function(windDirStack, windSpeedStack, endYear) {
+  yrs <- as.integer(gsub("[^0-9]", "", names(windDirStack)))
+  keep <- which(yrs <= endYear)
+  if (!length(keep)) stop("meanWind: no wind layer up to ", endYear)
+  d <- terra::values(windDirStack[[keep]], mat = TRUE) * pi / 180
+  sp <- terra::values(windSpeedStack[[names(windDirStack)[keep]]], mat = TRUE)
+  u <- rowMeans(sp * sin(d), na.rm = TRUE)
+  v <- rowMeans(sp * cos(d), na.rm = TRUE)
+  tmpl <- terra::rast(windDirStack[[1]])
+  list(dir = terra::setValues(tmpl, (atan2(u, v) * 180 / pi) %% 360),
+       speed = terra::setValues(tmpl, sqrt(u^2 + v^2)),
+       years = paste(range(yrs[keep]), collapse = "-"))
+}
 
 ## growthNeighbourhood: each cell's mean dispersers (attacks less controlled) over the n x n cells around it, per
 ## layer, in column NBDISP; Boone2011fit growth takes its per-capita rate at that density. In Kevan's data, at the same
