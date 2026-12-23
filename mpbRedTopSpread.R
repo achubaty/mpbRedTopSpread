@@ -163,6 +163,12 @@ defineModule(sim, list(
                           "mpbutils::kernelSpreadCpp(normalize = TRUE); without it a source sent out 0.2 to 3 times its",
                           "dispersers. Weibull kernels only (the others are not corrected). FALSE: the uncorrected kernel",
                           "of the fits before 2026-12-20.")),
+    defineParameter("forecastRounding", "logical", FALSE, NA, NA,
+                    paste("validate: FALSE (default) forecasts the expected attacks, as the fit's likelihood uses them,",
+                          "and grows every cell with any. TRUE: the forecasts before 2026-12-23, each year's expected",
+                          "attacks rounded to whole trees and cells with thresholdAttackTreesMinDetectable (1.4) or fewer",
+                          "dropped before growing, so a cell expected below half a tree became 0 and the next year",
+                          "started without it. Outputs end in _rounded.")),
     defineParameter("forecastImmigration", "logical", TRUE, NA, NA,
                     paste("validate: FALSE forecasts with no immigrants (p_log10ImmigrantsPlus1 set to 0), a 'no further",
                           "immigration' scenario: a window's fitted immigrants may be a one-off pulse (BC into Kevan's",
@@ -1101,7 +1107,8 @@ Validate <- function(sim) {
                             kevanControl = kevanControl, areaRatio = areaRatio,
                           hostDepletionOn = Par$forecastHostDepletion,
                           immigrationOn = Par$forecastImmigration,
-                          growthNeighbourhood = Par$growthNeighbourhood) |>
+                          growthNeighbourhood = Par$growthNeighbourhood,
+                          forecastRounding = Par$forecastRounding) |>
                  Cache(omitArgs = c("quotedSpread", "propPineRas", "massAttacksDT", "massAttacksStack",
                                     "windDirStack", "windSpeedStack", "climateSuitabilityMaps",
                                     "rasTemplate", "simEnvir"),
@@ -1175,7 +1182,8 @@ Validate <- function(sim) {
   sim$forecastsForKevan <- rbindlist(forecastsAll, idcol = "Suppression")
   outSuffix <- paste0(if (isFALSE(Par$forecastHostDepletion)) "_noDepletion", # keeps the default outputs
                       if (isTRUE(Par$forecastHostDepletion) && identical(Par$hostDepletion, "fixed")) "_hostRuns",
-                      if (isFALSE(Par$forecastImmigration)) "_noImmigration")
+                      if (isFALSE(Par$forecastImmigration)) "_noImmigration",
+                      if (isTRUE(Par$forecastRounding)) "_rounded")
   if (!setequal(Par$suppressionScenarios, c("none", "treatLargest", "treatShare")))
     outSuffix <- paste0(outSuffix, "_", paste(Par$suppressionScenarios, collapse = "_"))
   ## every forecast year (the forecasts below keep horizons 1, 2, 5 and 10 only), with the observed total
@@ -1195,6 +1203,16 @@ Validate <- function(sim) {
   fkSaly <- kObs[forecastsAll[[1]][, -"CCM"], on = c("CellID", "EndTrainingYear")]
   set(fkSaly, which(is.na(fkSaly$CCM)), "CCM", 0)
   salyScores <- list(kevan = scoreForecasts(kevanForecastObs(fkSaly, sim$pointsA), Par$scoreTopN))
+  ## null model "same as last year + neighbours" (neighbourTieBreak), on Kevan's regular grid
+  kXY <- unique(cbind(as.data.table(sf::st_drop_geometry(sf::st_as_sf(sim$pointsA)))[, .(CellID = cellID)],
+                      sf::st_coordinates(sf::st_as_sf(sim$pointsA))))
+  kNbr <- kXY[kObs, on = "CellID"][, CCM := {
+    r <- terra::rast(data.frame(X, Y, CCM), type = "xyz")
+    neighbourTieBreak(r)[terra::cellFromXY(r, cbind(X, Y))]
+  }, by = EndTrainingYear][, .(CellID, EndTrainingYear, CCM)]
+  fkNbr <- kNbr[forecastsAll[[1]][, -"CCM"], on = c("CellID", "EndTrainingYear")]
+  set(fkNbr, which(is.na(fkNbr$CCM)), "CCM", 0)
+  nbrScores <- list(kevan = scoreForecasts(kevanForecastObs(fkNbr, sim$pointsA), Par$scoreTopN))
   if (isFALSE(Par$useKevan)) {
     forKSaly <- rbindlist(lapply(seq_len(NROW(windows)), function(i) {
       w <- windows[i]
@@ -1203,10 +1221,20 @@ Validate <- function(sim) {
                           pixel, CCM = get(Par$colNameForPrediction))]
     }))
     salyScores$whole <- wholeAreaScores(forKSaly, windows, sim$massAttacksStack, sim$rasterToMatch, Par$scoreTopN)
+    forKNbr <- rbindlist(lapply(seq_len(NROW(windows)), function(i) {
+      w <- windows[i]
+      v <- neighbourTieBreak(sim$massAttacksStack[[paste0("X", w[[ety]])]])
+      px <- which(v > 0)
+      data.table(StartTrainingYear = w[[sty]], EndTrainingYear = w[[ety]], PredictedYear = w$PredictedYear,
+                 pixel = px, CCM = v[px])
+    }))
+    nbrScores$whole <- wholeAreaScores(forKNbr, windows, sim$massAttacksStack, sim$rasterToMatch, Par$scoreTopN)
   }
   sim$forecastScores <- rbind(sim$forecastScores,
                               rbindlist(salyScores, idcol = "area", fill = TRUE)[, `:=`(Suppression = NA_character_,
                                                                                     Forecaster = "sameAsLastYear")],
+                              rbindlist(nbrScores, idcol = "area", fill = TRUE)[, `:=`(Suppression = NA_character_,
+                                                                                   Forecaster = "sameAsLastYearNeighbours")],
                               use.names = TRUE)
   fn <- file.path(outputPath(sim), paste0("forecastScores_", Par$.runName, outSuffix, ".csv"))
   data.table::fwrite(sim$forecastScores, fn)
@@ -1929,9 +1957,34 @@ forecastWindowCols <- c("NYearsTraining", "StartTrainingYear", "EndTrainingYear"
 scoreForecasts <- function(dt, topN) {
   dt[, {
     o <- order(pred, decreasing = TRUE)
-    c(predObsMetrics(pred, obs),
+    c(predObsMetrics(pred, obs), list(captureAUC = captureArea(pred, obs)),
       setNames(lapply(topN, function(n) 100 * sum(obs[head(o, n)]) / sum(obs)), paste0("top", topN, "Pct")))
   }, by = forecastWindowCols]
+}
+
+#' Area under the capture curve: the share of the observed infestations in the n cells with the highest
+#' forecast, against n / all cells, for every n (topN is one point of it). Tied forecasts take the expected
+#' curve over their orders (a straight line across the tie), so ties neither help nor hurt. 0.5: no skill;
+#' 1: all infestations in a vanishing share of the cells.
+captureArea <- function(pred, obs) {
+  if (!sum(obs) > 0) return(NA_real_)
+  g <- rowsum(cbind(1, obs), -pred) # rows sorted by -pred: the highest forecast first
+  x <- c(0, cumsum(g[, 1])) / length(pred)
+  y <- c(0, cumsum(g[, 2])) / sum(obs)
+  sum(diff(x) * (head(y, -1) + tail(y, -1)) / 2)
+}
+
+#' Null model "same as last year + neighbours": last year's attacks `v`, with ties (mostly the cells with
+#' none) broken by a Gaussian-weighted sum of last year's attacks around each cell (sd `sigma` m). The tie
+#' break is scaled below 1e-6, so it never reorders cells whose attacks differ. `r` is a SpatRaster of `v`;
+#' returns the values of every cell (doubles: a raster's 32-bit floats would lose the tie break).
+neighbourTieBreak <- function(r, sigma = 1000) {
+  v <- terra::values(r, mat = FALSE)
+  v[is.na(v)] <- 0
+  r <- terra::setValues(terra::rast(r), v)
+  nb <- terra::values(terra::focal(r, terra::focalMat(r, sigma, "Gauss"), fun = "sum", na.rm = TRUE), mat = FALSE)
+  nb[is.na(nb)] <- 0
+  if (max(nb) > 0) v + 1e-6 * nb / max(nb) else v
 }
 
 #' Kevan's grid: each forecast's CCM (all his cells) with his observed infestations in the predicted year.
@@ -2590,7 +2643,7 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
                          dispersalKernel, thresholdPineProportion, likelihoodCells, dig,
                          outputPath, currentModule, objFunInner, growthCovDT = NULL,
                          suppression = "none", kevanControl = NULL, areaRatio = 1, hostDepletionOn = TRUE,
-                         growthNeighbourhood = 1L, immigrationOn = TRUE) {
+                         growthNeighbourhood = 1L, immigrationOn = TRUE, forecastRounding = FALSE) {
   DEout <- readRDS(file)
   maDTOrig <- copy(massAttacksDT)
   attackedTreesName <- colNameForPrediction
@@ -2705,7 +2758,8 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
                                             # sim$predictedDT,
                                             # growYearLabel,
                                             # currentTime = time(sim),
-                                            thresholdAttackTreesMinDetectable = thresholdAttackTreesMinDetectable,
+                                            thresholdAttackTreesMinDetectable =
+                                              if (forecastRounding) thresholdAttackTreesMinDetectable,
                                             colNameForPrediction = colNameForPrediction,
                                             growDataset = growDataset,
                                             growthData = growthData,
@@ -2753,7 +2807,7 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
                omitArgs = c("quotedSpread", "propPineRas", "windDirStack", "windSpeedStack", "rasTemplate"),
                .cacheExtra = digs, verbose = 0)
     draw1 <- rnbinom(n = length(out), mu = out, size = 0.2)
-    draw <- round(out)
+    draw <- if (forecastRounding) round(out) else out
     # pred <- data.table(numAttackedTreesExpected = out, pixels = toCells, numAttackedTrees = draw)
     pred <- data.table(out, toCells, draw) |>
       setNames(c(attackedTreesExpectedName, pixelName, attackedTreesName))

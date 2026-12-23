@@ -2,7 +2,7 @@
 modFile <- test_path("..", "..", "mpbRedTopSpread.R")
 exprs <- parse(modFile, keep.source = FALSE)
 wanted <- c("pixelName", "predObsMetrics", "forecastWindowCols", "scoreForecasts", "kevanForecastObs",
-            "wholeAreaScores")
+            "wholeAreaScores", "captureArea", "neighbourTieBreak")
 for (e in exprs)
   if (is.call(e) && identical(e[[1]], as.name("<-")) && as.character(e[[2]]) %in% wanted)
     eval(e, environment())
@@ -50,4 +50,29 @@ test_that("wholeAreaScores scores every study-area cell of the fit's grid, 0 whe
   expect_equal(s$AUC, 1)
   ## a predicted year with no attack layer is dropped
   expect_equal(NROW(wholeAreaScores(forK, transform(win, PredictedYear = 2015L), mas, rtm, 1)), 0L)
+})
+
+test_that("captureArea is the area under the capture curve, with ties taken as their expected order", {
+  expect_equal(captureArea(c(4, 3, 2, 1), c(10, 0, 5, 0)),
+               0.25 * (0 + 2/3) / 2 + 0.25 * (2/3 + 2/3) / 2 + 0.25 * (2/3 + 1) / 2 + 0.25)
+  expect_equal(captureArea(rep(0, 10), c(5, rep(0, 9))), 0.5)       # all tied: no skill
+  expect_equal(captureArea(c(1, 0, 0, 0), c(0, 3, 0, 0)), 0.75 * (0 + 1) / 2) # a tie of 3 after a miss: a straight line
+  expect_true(is.na(captureArea(1:3, c(0, 0, 0))))
+  dt <- cbind(win[rep(1, 4)], pred = c(4, 3, 2, 1), obs = c(10, 0, 5, 0))
+  expect_equal(scoreForecasts(dt, 1)$captureAUC, captureArea(dt$pred, dt$obs))
+})
+
+test_that("neighbourTieBreak keeps last year's order and ranks empty cells by nearby attacks", {
+  vals <- rep(0, 49); vals[22] <- 5; vals[28] <- 4      # row 4: a 5 at the west edge, a 4 at the east edge
+  r <- terra::rast(nrows = 7, ncols = 7, xmin = 0, xmax = 3500, ymin = 0, ymax = 3500, crs = "EPSG:3400",
+                   vals = vals)
+  v <- neighbourTieBreak(r, sigma = 1000)
+  expect_true(all(v[c(22, 28)] > max(v[-c(22, 28)])))   # attacked cells stay on top
+  expect_true(v[22] > v[28])                             # 5 > 4 still
+  expect_true(v[23] > v[24] && v[24] > v[25])            # empty cells nearer the 5 rank higher
+  expect_true(all(v[-c(22, 28)] > 0))                    # every empty cell gets a tie break
+  expect_true(all(abs(v - vals) <= 1e-6 + 1e-12))
+  vals[1] <- 300; expect_true(neighbourTieBreak(terra::setValues(r, vals))[1] > 300) # breaks ties at any size
+  z <- terra::rast(r); z[] <- 0
+  expect_equal(neighbourTieBreak(z), rep(0, 49))
 })
