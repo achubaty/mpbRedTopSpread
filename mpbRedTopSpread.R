@@ -1204,8 +1204,11 @@ Validate <- function(sim) {
   set(fkSaly, which(is.na(fkSaly$CCM)), "CCM", 0)
   salyScores <- list(kevan = scoreForecasts(kevanForecastObs(fkSaly, sim$pointsA), Par$scoreTopN))
   ## null model "same as last year + neighbours" (neighbourTieBreak), on Kevan's regular grid
-  kXY <- unique(cbind(as.data.table(sf::st_drop_geometry(sf::st_as_sf(sim$pointsA)))[, .(CellID = cellID)],
-                      sf::st_coordinates(sf::st_as_sf(sim$pointsA))))
+  ## distances in metres: pointsA is longitude/latitude (global.R), so project it to the run's CRS first
+  kPts <- sf::st_as_sf(sim$pointsA)
+  if (isTRUE(sf::st_is_longlat(kPts))) kPts <- sf::st_transform(kPts, terra::crs(sim$massAttacksStack))
+  if (isTRUE(sf::st_is_longlat(kPts))) stop("SALY+neighbours needs a projected CRS (metres) for Kevan's points")
+  kXY <- unique(cbind(as.data.table(sf::st_drop_geometry(kPts))[, .(CellID = cellID)], sf::st_coordinates(kPts)))
   kNbr <- kXY[kObs, on = "CellID"][, CCM := {
     neighbourTieBreakXY(X, Y, CCM)
   }, by = EndTrainingYear][, .(CellID, EndTrainingYear, CCM)]
