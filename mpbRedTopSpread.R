@@ -163,6 +163,10 @@ defineModule(sim, list(
                           "mpbutils::kernelSpreadCpp(normalize = TRUE); without it a source sent out 0.2 to 3 times its",
                           "dispersers. Weibull kernels only (the others are not corrected). FALSE: the uncorrected kernel",
                           "of the fits before 2026-12-20.")),
+    defineParameter("fitRickerClimate", "logical", TRUE, NA, NA,
+                    paste("dataset = 'Ricker': FALSE fixes p_growthClimate at 0 (bounds 0 to 0, as fitBooneShift = FALSE",
+                          "does), so the growth has no climate term. With one, forecasts would read the observed",
+                          "overwinter climate of the forecast years, which a real forecast cannot know.")),
     defineParameter("forecastWind", "character", "meanToEnd", NA, NA,
                     paste("validate: the wind each forecast year disperses with. 'meanToEnd' (default): the mean",
                           "wind vector (speed x direction) of the flight years up to the window's last year, the",
@@ -1719,8 +1723,9 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
   if (identical(params$dataset, "Ricker")) {
     ## appended after the kernel's parameters: rickerGrowth() takes the last 3
     p <- c(p, p_growthR0 = 0, p_growthClimate = 0, p_growthK = 1)
-    lower <- c(lower, -3, -5, 0.05)
-    upper <- c(upper, 4, 5, 50)
+    fitClim <- !isFALSE(params$fitRickerClimate)
+    lower <- c(lower, -3, if (fitClim) -5 else 0, 0.05)
+    upper <- c(upper, 4, if (fitClim) 5 else 0, 50)
     HaPerPixel <- prod(terra::res(massAttacksStack)) / 1e4
   } else if (identical(params$dataset, "Boone2011fit")) {
     ## appended after the kernel's parameters: booneFitGrowth() takes the last 2 (3 with fitBooneCrowding)
