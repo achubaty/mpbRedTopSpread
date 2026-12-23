@@ -100,7 +100,7 @@ defineModule(sim, list(
                     paste("validate: Kevan Rastello's management score (MPBforecasting::get_custom_metric), the",
                           "percent of a forecast year's observed infestations in the scoreTopN cells with the",
                           "highest forecast. Several values give one column each.")),
-    defineParameter("suppressionScenarios", "character", c("none", "treatLargest", "treatShare"), NA, NA,
+    defineParameter("suppressionScenarios", "character", c("none", "treatLargest", "treatShare", "treatLearned"), NA, NA,
                     paste("validate: each fitted window is forecast once per scenario (column Suppression in its",
                           "outputs). 'none': no control in forecast years. 'treatLargest': each forecast year the",
                           "most-attacked cells have part of their attacks controlled (no beetles from them): the",
@@ -1071,6 +1071,12 @@ Validate <- function(sim) {
                         sumProp = sum(pmin(controlled / infestations, 1)[controlled > 0], na.rm = TRUE),
                         sumControlled = sum(pmin(controlled, infestations), na.rm = TRUE),
                         sumInfestations = sum(infestations, na.rm = TRUE)), by = year]
+  ## per cell and year, for "treatLearned": attacks, controlled and the cell's attacks the year before
+  kevanCells <- k[, .(cellID, year, inf = fifelse(is.na(infestations), 0, infestations),
+                      ctl = fifelse(is.na(controlled), 0, controlled))]
+  setkeyv(kevanCells, c("cellID", "year"))
+  kevanCells[, prevInf := shift(inf, fill = 0), by = cellID]
+  kevanCells <- kevanCells[inf > 0]
   areaRatio <- if (isFALSE(Par$useKevan)) {
     studyKm2 <- sum(!is.na(terra::values(sim$rasterToMatch, mat = FALSE))) * prod(terra::res(sim$rasterToMatch)) / 1e6
     cellKm2 <- prod(terra::res(sim$massAttacksStack)) / 1e6
@@ -1110,6 +1116,8 @@ Validate <- function(sim) {
                             currentModule = currentModule(sim), objFunInner = objFunInner,
                             growthCovDT = mod$growthCovDT, suppression = suppression,
                             kevanControl = kevanControl, areaRatio = areaRatio,
+                            kevanCells = kevanCells,
+                            perKevanCell = 0.25 / (prod(terra::res(sim$massAttacksStack)) / 1e6),
                           hostDepletionOn = Par$forecastHostDepletion,
                           immigrationOn = Par$forecastImmigration,
                           growthNeighbourhood = Par$growthNeighbourhood,
@@ -1190,7 +1198,7 @@ Validate <- function(sim) {
                       if (isTRUE(Par$forecastHostDepletion) && identical(Par$hostDepletion, "fixed")) "_hostRuns",
                       if (isFALSE(Par$forecastImmigration)) "_noImmigration",
                       if (isTRUE(Par$forecastRounding)) "_rounded")
-  if (!setequal(Par$suppressionScenarios, c("none", "treatLargest", "treatShare")))
+  if (!setequal(Par$suppressionScenarios, c("none", "treatLargest", "treatShare", "treatLearned")))
     outSuffix <- paste0(outSuffix, "_", paste(Par$suppressionScenarios, collapse = "_"))
   ## every forecast year (the forecasts below keep horizons 1, 2, 5 and 10 only), with the observed total
   obsSize <- data.table(PredictedYear = as.integer(sub("X", "", names(sim$massAttacksStack))),
@@ -2665,7 +2673,7 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
                          outputPath, currentModule, objFunInner, growthCovDT = NULL,
                          suppression = "none", kevanControl = NULL, areaRatio = 1, hostDepletionOn = TRUE,
                          growthNeighbourhood = 1L, immigrationOn = TRUE, forecastRounding = FALSE,
-                         forecastWind = "observed") {
+                         forecastWind = "observed", kevanCells = NULL, perKevanCell = 1) {
   DEout <- readRDS(file)
   maDTOrig <- copy(massAttacksDT)
   attackedTreesName <- colNameForPrediction
@@ -2746,6 +2754,20 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
             StartTrainingYear, "-", EndTrainingYear, ")")
     if (!"CONTROLLED" %in% names(maDTOrig))
       maDT <- treatShare(maDT, shareTreat, propTreat)
+  }
+  ctlModel <- NULL
+  if (identical(suppression, "treatLearned")) {
+    tr <- kevanCells[year >= StartTrainingYear & year <= EndTrainingYear]
+    ctlModel <- learnControl(tr)
+    propTreat <- ctlModel$propTreat
+    message("Simulated suppression: P(cell treated) from its attacks and last year's (logit coefs ",
+            paste(round(coef(ctlModel$glm), 2), collapse = ", "), "), ", round(propTreat, 2),
+            " of a treated cell (Kevan's records ", StartTrainingYear, "-", EndTrainingYear, ")")
+    if (!"CONTROLLED" %in% names(maDTOrig)) {
+      prevStart <- maDTOrig[layerName %in% grep(EndTrainingYear - 1, allNams, value = TRUE),
+                            .(pixel, ATKTREES = get(colNameForPrediction))]
+      maDT <- treatLearned(maDT, prevStart, ctlModel, perKevanCell)
+    }
   }
   if (identical(suppression, "treatLargest")) {
     kc <- kevanControl[year >= StartTrainingYear & year <= EndTrainingYear]
@@ -2869,6 +2891,7 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
       layerName = t1Nam
     )
     if (nTreat > 0) maDTNew <- treatLargest(maDTNew, nTreat, propTreat)
+    if (!is.null(ctlModel)) maDTNew <- treatLearned(maDTNew, maDT[, .(pixel, ATKTREES)], ctlModel, perKevanCell)
     if (!is.null(shareTreat)) maDTNew <- treatShare(maDTNew, shareTreat, propTreat)
     if (!is.null(shareByYear)) {
       sy <- shareByYear[year == as.integer(sub("X", "", t1Nam))]
@@ -2954,6 +2977,30 @@ treatShare <- function(dt, shareTreat, propTreat) {
   before <- cumsum(cellCtl) - cellCtl
   ctl[o] <- pmax(0, pmin(cellCtl, want - before))
   set(dt, NULL, "CONTROLLED", ctl)
+  dt
+}
+
+## Simulated suppression "treatLearned", from Kevan's records in a window's own years (`tr`: per attacked cell
+## and year, inf, ctl and prevInf): a logistic regression of whether a cell was treated on log1p of its attacks
+## and of its attacks the year before, and the mean controlled share of a treated cell. In his records the
+## treated cells are mostly the large ones that were attacked the year before (out of sample, AUC 0.65-0.88).
+learnControl <- function(tr) {
+  treated <- tr$ctl > 0
+  if (!any(treated)) return(list(glm = NULL, propTreat = 0))
+  list(glm = suppressWarnings(glm(treated ~ log1p(inf) + log1p(prevInf), binomial, data = tr)),
+       propTreat = mean(pmin(tr$ctl, tr$inf)[treated] / tr$inf[treated]))
+}
+
+## Each cell's expected control: P(treated | its attacks, its attacks last year in `prev` (pixel, ATKTREES))
+## x the share controlled in a treated cell x its attacks. perKevanCell converts attacks per cell to attacks per
+## 500 m cell (Kevan's grid), the scale the regression was fitted on.
+treatLearned <- function(dt, prev, ctlModel, perKevanCell = 1) {
+  if (is.null(ctlModel$glm)) return(set(dt, NULL, "CONTROLLED", 0)[])
+  prevInf <- prev$ATKTREES[match(dt$pixel, prev$pixel)]
+  prevInf[is.na(prevInf)] <- 0
+  pT <- predict(ctlModel$glm, type = "response",
+                newdata = data.frame(inf = dt$ATKTREES * perKevanCell, prevInf = prevInf * perKevanCell))
+  set(dt, NULL, "CONTROLLED", pT * ctlModel$propTreat * dt$ATKTREES)
   dt
 }
 

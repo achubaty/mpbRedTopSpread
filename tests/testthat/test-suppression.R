@@ -27,3 +27,22 @@ test_that("treatShare controls the most-attacked cells until a share of all atta
   big <- data.table(pixel = 1:100, ATKTREES = rep(10, 100))
   expect_equal(sum(treatShare(big, 0.45, 0.9)$CONTROLLED > 0), 50)
 })
+## appended to test-suppression.R
+test_that("treatLearned treats large, persistent cells most, from the window's own records", {
+  for (e in parse(test_path("..", "..", "mpbRedTopSpread.R"), keep.source = FALSE))
+    if (is.call(e) && identical(e[[1]], as.name("<-")) && as.character(e[[2]]) %in% c("learnControl", "treatLearned"))
+      eval(e, environment())
+  set.seed(1)
+  tr <- data.table::data.table(inf = rep(c(1, 5, 50, 300), each = 50), prevInf = rep(c(0, 10), 100))
+  tr[, ctl := ifelse(runif(.N) < plogis(-4 + log1p(inf) + 0.5 * log1p(prevInf)), inf * 0.8, 0)]
+  m <- learnControl(tr)
+  expect_equal(m$propTreat, 0.8)
+  dt <- data.table::data.table(pixel = 1:3, ATKTREES = c(2, 200, 200))
+  out <- treatLearned(data.table::copy(dt), data.table::data.table(pixel = 3L, ATKTREES = 50), m)
+  share <- out$CONTROLLED / out$ATKTREES
+  expect_true(share[2] > share[1])                       # bigger cells more likely treated
+  expect_true(share[3] > share[2])                       # attacked last year: more likely treated
+  expect_true(all(out$CONTROLLED <= 0.8 * out$ATKTREES))
+  none <- learnControl(transform(tr, ctl = 0))
+  expect_equal(treatLearned(data.table::copy(dt), dt[0], none)$CONTROLLED, c(0, 0, 0))
+})
