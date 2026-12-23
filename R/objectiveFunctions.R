@@ -109,6 +109,7 @@ objFunInner <- function(
   massAttacksDT,
   clNumber = NULL,
   p, toCells,
+  windDirStack, windSpeedStack, # the flight year's layers are taken by name; a single layer is used as given
   ...,
   # objFunValOnFail = 1e3,
   omitPastPines,
@@ -124,7 +125,6 @@ objFunInner <- function(
   mode <- mode[1]
   layerNames <- unique(massAttacksDT$layerName)
   t0LayerNam <- grep(t0, layerNames, value = TRUE)
-  tFlightLayerNam <- grep(tFlight, names(windDirStack), value = TRUE)
 
   massAttacksDTThisYr <- massAttacksDT[layerName %in% t0LayerNam]
   if (!is.null(HaPerPixel))
@@ -134,8 +134,8 @@ objFunInner <- function(
   massAttackRasStart[massAttacksDTThisYr$pixel] <- massAttacksDTThisYr$greenTreesYr_t # note green trees
   totalPropaguleNumber <- sum(massAttacksDTThisYr$greenTreesYr_t)
   starts <- which(massAttackRasStart[] > 0)
-  windDirRas <- windDirStack[[tFlightLayerNam]]
-  windSpeedRas <- windSpeedStack[[tFlightLayerNam]]
+  windDirRas <- windLayer(windDirStack, tFlight)
+  windSpeedRas <- windLayer(windSpeedStack, tFlight)
 
   # tEnd
   madtTend <- massAttacksDT[layerName %in% tEnd]# $ATKTREES
@@ -233,4 +233,14 @@ hostLeftFraction <- function(pine, cum, hostPerCell) {
   c0 <- cum$cum[match(i, cum$pixel)]
   out[i] <- pmax(0, 1 - c0 / (pine[i] * hostPerCell))
   out
+}
+
+## The wind of flight year tFlight: the layer named for it, or a single layer as given (validate's forecastWind =
+## "meanToEnd" passes one mean layer). windDirStack and windSpeedStack are objFunInner's arguments: before
+## 2026-12-23 they fell into `...` and the global stacks were used, whatever the caller passed.
+windLayer <- function(stack, tFlight) {
+  if (terra::nlyr(stack) == 1) return(stack)
+  nam <- grep(tFlight, names(stack), value = TRUE)
+  if (length(nam) != 1) stop("windLayer: ", length(nam), " wind layers match flight year ", tFlight)
+  stack[[nam]]
 }

@@ -18,3 +18,15 @@ test_that("meanWind averages the wind vector of the flight years up to the end y
   expect_equal(terra::values(mw$speed, mat = FALSE)[2], 2)
   expect_error(meanWind(dir, sp, 2005), "no wind layer")
 })
+
+test_that("objFunInner uses the wind it is given (they fell into ... before), by flight year or as one layer", {
+  e <- new.env()
+  sys.source(test_path("..", "..", "R", "objectiveFunctions.R"), envir = e)
+  expect_true(all(c("windDirStack", "windSpeedStack") %in% names(formals(e$objFunInner))))
+  tm <- terra::rast(nrows = 1, ncols = 1, xmin = 0, xmax = 1, ymin = 0, ymax = 1)
+  st <- c(terra::setValues(tm, 10), terra::setValues(tm, 20)); names(st) <- c("X2010", "X2011")
+  expect_equal(terra::values(e$windLayer(st, "X2011"))[1], 20)
+  one <- terra::setValues(tm, 99); names(one) <- "X2000"
+  expect_equal(terra::values(e$windLayer(one, "X2011"))[1], 99)
+  expect_error(e$windLayer(st, "X2015"), "0 wind layers")
+})
