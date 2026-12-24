@@ -2508,7 +2508,7 @@ nbExpectedGrowth <- function(dt, size, growFun, kMax = 100L, chunk = 2e4L) {
   mu <- dt$ATKTREES
   ctlShare <- if ("CONTROLLED" %in% names(dt)) pmin(dt$CONTROLLED / pmax(mu, 1e-300), 1)
   E <- numeric(NROW(dt))
-  for (st in seq(1L, NROW(dt), by = chunk)) {
+  for (st in seq(1L, by = chunk, length.out = ceiling(NROW(dt) / chunk))) { # none when no cell has attacks
     i <- st:min(NROW(dt), st + chunk - 1L)
     long <- dt[rep(i, each = nk)]
     kk <- rep(k, length(i))

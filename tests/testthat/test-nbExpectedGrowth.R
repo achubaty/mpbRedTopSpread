@@ -37,3 +37,10 @@ test_that("nbExpectedGrowth() keeps a cell's controlled share in every count", {
   want <- sum(dnbinom(k, mu = 10, size = 0.5) * fifelse(k / 2 >= 2, k, 0))
   expect_equal(out$greenTreesYr_t, want, tolerance = 1e-6)
 })
+
+test_that("nbExpectedGrowth() returns an empty table when no cell has attacks", {
+  dt <- data.table(pixel = integer(), ATKTREES = numeric())
+  out <- nbExpectedGrowth(dt, 0.2, allee)
+  expect_equal(NROW(out), 0L)
+  expect_true("greenTreesYr_t" %in% names(out))
+})
