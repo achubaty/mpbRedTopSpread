@@ -218,6 +218,12 @@ defineModule(sim, list(
                           "fit, study area and forecast year, so a fitted coefficient applies to new data. The",
                           "defaults are near the mean and SD of Kevan's data (cold_tolerance: % of larvae surviving",
                           "the winter, mean 29, SD 21; smi: mean 87, SD 12).")),
+    defineParameter("surveyDetection", "character", "none", NA, NA,
+                    paste("Off Kevan's data (useKevan FALSE): 'kevanYear' divides each year's survey layer by the",
+                          "share of Kevan's trees the survey records in his cells that year (his ground counts",
+                          "include the survey's points; the survey records 37-98% of his trees a year), so every",
+                          "year is on the scale of his counts. Years without his data use the mean share.",
+                          "'none' (default): the survey as it is.")),
     defineParameter("growthCovariateCentring", "character", "yearMean", NA, NA,
                     paste("growthCovariates: 'yearMean' (default) subtracts each year's study-area mean from every",
                           "cell's rescaled value, so a coefficient measures only where in the area growth is higher",
@@ -854,6 +860,8 @@ Init <- function(sim) {
     ## The Alberta aerial survey maps in year T+1 the red trees that were attacked (green) in T. Label each layer
     ## by its green-attack year, as Kevan's data are: his green_from_red for T is this survey's T+1.
     names(sim$massAttacksStack) <- greenAttackLayerNames(names(sim$massAttacksStack))
+    if (identical(P(sim)$surveyDetection, "kevanYear"))
+      sim$massAttacksStack <- surveyDetectionCorrect(sim$massAttacksStack, sim$pointsA)
   }
 
   ids <- sim$massAttacksStack[]
@@ -3146,6 +3154,27 @@ standardizeGrowthCovariates <- function(cd, covs, scaling) {
   for (cv in covs) set(cd, NULL, cv, (cd[[cv]] - scaling[[cv]][["centre"]]) / scaling[[cv]][["scale"]])
   setnames(cd, covs, paste0("COV_", covs))
   cd[, layerName := paste0("X", year - 1L)][, year := NULL][]
+}
+
+## surveyDetection = "kevanYear": each green-attack layer X<year> divided by the survey's share of Kevan's trees
+## that year: the survey's sum over the cells holding his points over the sum of his infestations
+surveyDetectionCorrect <- function(stack, pointsA) {
+  k <- sf::st_as_sf(pointsA)
+  xy <- sf::st_coordinates(sf::st_transform(k, terra::crs(stack)))
+  kd <- data.table(cell = terra::cellFromXY(stack, xy), year = as.integer(k$year), inf = k$infestations)
+  cells <- unique(kd$cell[!is.na(kd$cell)])
+  if (!length(cells)) stop("surveyDetection = 'kevanYear': none of Kevan's cells is in the study area")
+  yrs <- as.integer(sub("^X", "", names(stack)))
+  kev <- kd[!is.na(cell), .(kev = sum(inf, na.rm = TRUE)), by = year]
+  surv <- terra::extract(stack, cells)
+  d <- data.table(year = yrs, surv = colSums(as.matrix(surv), na.rm = TRUE))[kev, on = "year", kev := i.kev]
+  d[, share := fifelse(kev > 0 & surv > 0, surv / kev, NA_real_)]
+  mn <- mean(d$share, na.rm = TRUE)
+  message("surveyDetection: the survey's share of Kevan's trees, by year: ",
+          paste0(d$year[!is.na(d$share)], " ", round(d$share[!is.na(d$share)], 2), collapse = ", "),
+          "; other years ", round(mn, 2))
+  d[is.na(share), share := mn]
+  stack / d$share
 }
 
 ## growthCovariateCentring = "yearMean": each layerName's mean over its pixels subtracted from every value
