@@ -172,6 +172,13 @@ defineModule(sim, list(
                           "wind vector (speed x direction) of the flight years up to the window's last year, the",
                           "weather known when the forecast is made. 'observed': each forecast year's own observed",
                           "wind (perfect weather foresight; the forecasts before 2026-12-23).")),
+    defineParameter("forecastExpectedGrowth", "logical", TRUE, NA, NA,
+                    paste("validate: TRUE (default) grows each cell in forecast years after the first by its",
+                          "expected growth over the model's own negative binomial count (mean = the expected attacks,",
+                          "size = p_log10NBsize, or 0.2), as the fit grows whole observed trees. FALSE: the forecasts",
+                          "before 2026-12-23, which grew the expected attacks themselves, so a cell expected at a",
+                          "fraction of a tree fell into the Allee effect and the outbreak's edge died out (Jensen).",
+                          "Outputs end in _meanGrowth.")),
     defineParameter("forecastRounding", "logical", FALSE, NA, NA,
                     paste("validate: FALSE (default) forecasts the expected attacks, as the fit's likelihood uses them,",
                           "and grows every cell with any. TRUE: the forecasts before 2026-12-23, each year's expected",
@@ -1126,6 +1133,7 @@ Validate <- function(sim) {
                           immigrationOn = Par$forecastImmigration,
                           growthNeighbourhood = Par$growthNeighbourhood,
                           forecastRounding = Par$forecastRounding,
+                          forecastExpectedGrowth = Par$forecastExpectedGrowth,
                           forecastWind = Par$forecastWind) |>
                  Cache(omitArgs = c("quotedSpread", "propPineRas", "massAttacksDT", "massAttacksStack",
                                     "windDirStack", "windSpeedStack", "climateSuitabilityMaps",
@@ -1201,7 +1209,8 @@ Validate <- function(sim) {
   outSuffix <- paste0(if (isFALSE(Par$forecastHostDepletion)) "_noDepletion", # keeps the default outputs
                       if (isTRUE(Par$forecastHostDepletion) && identical(Par$hostDepletion, "fixed")) "_hostRuns",
                       if (isFALSE(Par$forecastImmigration)) "_noImmigration",
-                      if (isTRUE(Par$forecastRounding)) "_rounded")
+                      if (isTRUE(Par$forecastRounding)) "_rounded",
+                      if (isFALSE(Par$forecastExpectedGrowth)) "_meanGrowth")
   if (!setequal(Par$suppressionScenarios, c("none", "treatLargest", "treatShare", "treatLearned")))
     outSuffix <- paste0(outSuffix, "_", paste(Par$suppressionScenarios, collapse = "_"))
   ## every forecast year (the forecasts below keep horizons 1, 2, 5 and 10 only), with the observed total
@@ -2484,6 +2493,34 @@ growPredict <- function(massAttacksDT, thresholdAttackTreesMinDetectable, colNam
   grow(massAttacksDTforPredict, growDataset, HaPerPixel, growthData, p, pIdx)
 }
 
+## forecastExpectedGrowth: each cell's expected post-growth dispersers when its attacks are a negative binomial count
+## (mean ATKTREES, the given size), E[g(X)] = sum_k P(X = k) g(k), not g(mean): the growth has an Allee effect, so
+## growing a fraction of a tree loses the beetles a cell with that chance of a few trees would send out. Controlled
+## trees are the same share of every count. Above kMax trees the growth per tree is taken as at kMax (it levels off).
+## growFun takes a table like dt and returns it with greenTreesYr_t. The cells are done in chunks to bound memory.
+nbExpectedGrowth <- function(dt, size, growFun, kMax = 100L, chunk = 2e4L) {
+  k <- 0:kMax
+  nk <- length(k)
+  mu <- dt$ATKTREES
+  ctlShare <- if ("CONTROLLED" %in% names(dt)) pmin(dt$CONTROLLED / pmax(mu, 1e-300), 1)
+  E <- numeric(NROW(dt))
+  for (st in seq(1L, NROW(dt), by = chunk)) {
+    i <- st:min(NROW(dt), st + chunk - 1L)
+    long <- dt[rep(i, each = nk)]
+    kk <- rep(k, length(i))
+    set(long, NULL, "ATKTREES", as.numeric(kk))
+    if (!is.null(ctlShare)) set(long, NULL, "CONTROLLED", kk * rep(ctlShare[i], each = nk))
+    g <- matrix(growFun(long)$greenTreesYr_t, nrow = nk)
+    g[is.na(g)] <- 0
+    P <- matrix(dnbinom(kk, mu = rep(mu[i], each = nk), size = size), nrow = nk)
+    tailMean <- pmax(mu[i] - colSums(P * k), 0) # the mean of the count above kMax
+    E[i] <- colSums(P * g) + g[nk, ] / kMax * tailMean
+  }
+  out <- data.table::copy(dt)
+  set(out, NULL, "greenTreesYr_t", E)
+  out
+}
+
 colnamesToDEout <- function(fit_mpbSpreadOptimizer, paramNames = c("p_meanDist", "p_advectionMag", "p_sdDist", "p_rescaler")) {
 
   if (length(colnames(fit_mpbSpreadOptimizer$member$pop)) == 0) {
@@ -2678,6 +2715,7 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
                          outputPath, currentModule, objFunInner, growthCovDT = NULL,
                          suppression = "none", kevanControl = NULL, areaRatio = 1, hostDepletionOn = TRUE,
                          growthNeighbourhood = 1L, immigrationOn = TRUE, forecastRounding = FALSE,
+                         forecastExpectedGrowth = FALSE,
                          forecastWind = "observed", kevanCells = NULL, perKevanCell = 1) {
   DEout <- readRDS(file)
   maDTOrig <- copy(massAttacksDT)
@@ -2818,6 +2856,11 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
                                             growthData = growthData,
                                             HaPerPixel = HaPerPixel, p = p, pIdx = pIdx)
 
+    ## after the first year maDT holds expected attacks, not trees: grow the count each cell could have
+    if (forecastExpectedGrowth && py > 1 && !forecastRounding)
+      massAttacksDT_t0_1Yr <- nbExpectedGrowth(maDT, if (is.null(pIdx$nbSize)) 0.2 else 10^p[[pIdx$nbSize]],
+                                               function(d) growPredict(d, NULL, colNameForPrediction, growDataset,
+                                                                       growthData, HaPerPixel, p = p, pIdx = pIdx))
     message("Mean pixel growth rate: ", round(mean(massAttacksDT_t0_1Yr$greenTreesYr_t/massAttacksDT_t0_1Yr$ATKTREES), 3))
     hasBeetleMap <- terra::rast(massAttacksStack[[t0Nam]])# > 1
     hasBeetleMap[maDT$pixel] <- maDT[[colNameForPrediction]]
