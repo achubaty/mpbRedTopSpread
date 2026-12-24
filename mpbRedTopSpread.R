@@ -1143,6 +1143,10 @@ Validate <- function(sim) {
                # }
              }, SIMPLIFY = FALSE) # each element is a list of per-year tables; simplifying drops that level when all have one year
     names(outs) <- veShort$file
+    bad <- vapply(outs, inherits, logical(1), "try-error")
+    if (any(bad)) # the parallel cores return the error, which rbindlist() below would hide
+      stop("predictInner failed for ", sum(bad), " of ", length(outs), " forecasts; the first, ",
+           names(outs)[which(bad)[1]], ": ", conditionMessage(attr(outs[[which(bad)[1]]], "condition")))
 
     res <- rbindlist(lapply(outs, rbindlist, idcol = "predictYear"), idcol = "file")
 
