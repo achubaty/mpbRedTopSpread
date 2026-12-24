@@ -218,6 +218,17 @@ defineModule(sim, list(
                           "fit, study area and forecast year, so a fitted coefficient applies to new data. The",
                           "defaults are near the mean and SD of Kevan's data (cold_tolerance: % of larvae surviving",
                           "the winter, mean 29, SD 21; smi: mean 87, SD 12).")),
+    defineParameter("growthCovariateCentring", "character", "yearMean", NA, NA,
+                    paste("growthCovariates: 'yearMean' (default) subtracts each year's study-area mean from every",
+                          "cell's rescaled value, so a coefficient measures only where in the area growth is higher",
+                          "or lower; the year-to-year level is left to the growth curve's own terms (booneShift).",
+                          "'fixed': growthCovariateScaling's centre only (before 2026-12-24), so a short window's",
+                          "coefficient, set by small spatial differences, is applied to large yearly swings.")),
+    defineParameter("growthCovariateForecast", "character", "meanToEnd", NA, NA,
+                    paste("validate, growthCovariates: the value each forecast year uses. 'meanToEnd' (default): each",
+                          "cell's mean over the window's own source years, the climate known when the forecast is",
+                          "made. 'observed': each forecast year's own observed value (climate foresight; the",
+                          "forecasts before 2026-12-24).")),
     defineParameter("immigration", "logical", FALSE, NA, NA,
                     paste("TRUE: fit immigrants from outside the study area, added to the kernel's dispersers from",
                           "inside it: a number of attacked trees (p_log10ImmigrantsPlus1 = log10(1 + trees); 0 is none)",
@@ -869,6 +880,8 @@ Init <- function(sim) {
     mod$growthCovDT <- growthCovariatesFromStacks(sim$growthCovariateStacks, P(sim)$growthCovariates,
                                                   sim$massAttacksStack, P(sim)$growthCovariateScaling)
   }
+  if (!is.null(mod$growthCovDT) && identical(P(sim)$growthCovariateCentring, "yearMean"))
+    mod$growthCovDT <- centreGrowthCovariatesByYear(mod$growthCovDT)
   if (!is.null(mod$growthCovDT)) sim$massAttacksDT <- addGrowthCovariates(sim$massAttacksDT, mod$growthCovDT)
   if (!is.null(mod$controlledStack))
     sim$massAttacksDT[, CONTROLLED := {
@@ -1134,7 +1147,8 @@ Validate <- function(sim) {
                           growthNeighbourhood = Par$growthNeighbourhood,
                           forecastRounding = Par$forecastRounding,
                           forecastExpectedGrowth = Par$forecastExpectedGrowth,
-                          forecastWind = Par$forecastWind) |>
+                          forecastWind = Par$forecastWind,
+                          growthCovariateForecast = Par$growthCovariateForecast) |>
                  Cache(omitArgs = c("quotedSpread", "propPineRas", "massAttacksDT", "massAttacksStack",
                                     "windDirStack", "windSpeedStack", "climateSuitabilityMaps",
                                     "rasTemplate", "simEnvir"),
@@ -2720,7 +2734,8 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
                          suppression = "none", kevanControl = NULL, areaRatio = 1, hostDepletionOn = TRUE,
                          growthNeighbourhood = 1L, immigrationOn = TRUE, forecastRounding = FALSE,
                          forecastExpectedGrowth = FALSE,
-                         forecastWind = "observed", kevanCells = NULL, perKevanCell = 1) {
+                         forecastWind = "observed", kevanCells = NULL, perKevanCell = 1,
+                         growthCovariateForecast = "observed") {
   DEout <- readRDS(file)
   maDTOrig <- copy(massAttacksDT)
   attackedTreesName <- colNameForPrediction
@@ -2772,6 +2787,12 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
     propPineRas[predNoZeros[[pixelName]]] <- predNoZeros[[pinePropNewName]]
   }
   maDT <- maDTOrig[layerName %in% endLabel]
+  ## growthCovariateForecast = "meanToEnd": every forecast year, the first included, uses each pixel's mean over
+  ## the window's source years (their values are known by EndTrainingYear), not that year's observed value
+  if (!is.null(growthCovDT) && identical(growthCovariateForecast, "meanToEnd")) {
+    growthCovDT <- meanGrowthCovariates(growthCovDT, StartTrainingYear, EndTrainingYear)
+    maDT <- addGrowthCovariates(maDT, growthCovDT)
+  }
 
   ## predicted years have no control records. suppression "none": none. "treatLargest": each year the nTreat
   ## cells with the most attacks have propTreat of their attacks controlled, both from Kevan's records in this
@@ -3127,10 +3148,26 @@ standardizeGrowthCovariates <- function(cd, covs, scaling) {
   cd[, layerName := paste0("X", year - 1L)][, year := NULL][]
 }
 
-## Adds growthCovDT's COV_ columns to `dt` by pixel and layerName; a missing value is 0 (the centre)
+## growthCovariateCentring = "yearMean": each layerName's mean over its pixels subtracted from every value
+centreGrowthCovariatesByYear <- function(growthCovDT) {
+  cols <- grep("^COV_", names(growthCovDT), value = TRUE)
+  out <- copy(growthCovDT)
+  out[, (cols) := lapply(.SD, function(v) v - mean(v, na.rm = TRUE)), by = "layerName", .SDcols = cols][]
+}
+
+## growthCovariateForecast = "meanToEnd": each pixel's mean over the source layers of a window's transitions,
+## X<startYear> .. X<endYear - 1> (values of the years startYear + 1 .. endYear); one row per pixel, no layerName
+meanGrowthCovariates <- function(growthCovDT, startYear, endYear) {
+  cols <- grep("^COV_", names(growthCovDT), value = TRUE)
+  src <- paste0("X", seq(startYear, endYear - 1L))
+  growthCovDT[layerName %in% src, lapply(.SD, mean, na.rm = TRUE), by = "pixel", .SDcols = cols]
+}
+
+## Adds growthCovDT's COV_ columns to `dt` by pixel and layerName (by pixel alone when growthCovDT has no
+## layerName: meanGrowthCovariates); a missing value is 0 (the centre)
 addGrowthCovariates <- function(dt, growthCovDT) {
   cols <- grep("^COV_", names(growthCovDT), value = TRUE)
-  v <- growthCovDT[dt, on = c("pixel", "layerName"), mget(cols)]
+  v <- growthCovDT[dt, on = intersect(c("pixel", "layerName"), names(growthCovDT)), mget(cols)]
   for (cv in cols) set(dt, NULL, cv, fifelse(is.na(v[[cv]]), 0, v[[cv]]))
   dt
 }
