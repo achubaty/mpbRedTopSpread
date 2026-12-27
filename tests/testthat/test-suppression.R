@@ -1,7 +1,7 @@
 ## simulated suppression in forecasts, from the module file (no simInit)
 modFile <- test_path("..", "..", "mpbRedTopSpread.R")
 for (e in parse(modFile, keep.source = FALSE))
-  if (is.call(e) && identical(e[[1]], as.name("<-")) && as.character(e[[2]]) %in% c("treatLargest", "treatShare"))
+  if (is.call(e) && identical(e[[1]], as.name("<-")) && as.character(e[[2]]) %in% c("treatLargest", "treatShare", "controlShares"))
     eval(e, environment())
 library(data.table)
 
@@ -45,4 +45,11 @@ test_that("treatLearned treats large, persistent cells most, from the window's o
   expect_true(all(out$CONTROLLED <= 0.8 * out$ATKTREES))
   none <- learnControl(transform(tr, ctl = 0))
   expect_equal(treatLearned(data.table::copy(dt), dt[0], none)$CONTROLLED, c(0, 0, 0))
+})
+
+test_that("controlShares: a window's pooled control effort, or its last year's alone (treatLastShare)", {
+  k <- data.table(year = 2009:2012, treatedCells = c(1, 2, 4, 9), sumProp = c(0.5, 1.6, 3.6, 0),
+                  sumControlled = c(10, 40, 60, 999), sumInfestations = c(100, 100, 100, 999))
+  expect_equal(controlShares(k, 2009, 2011), list(shareTreat = 110 / 300, propTreat = 5.7 / 7)) # 2012 is not used
+  expect_equal(controlShares(k, 2011, 2011), list(shareTreat = 0.6, propTreat = 0.9))
 })

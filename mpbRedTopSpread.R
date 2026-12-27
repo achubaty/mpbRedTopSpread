@@ -110,7 +110,8 @@ defineModule(sim, list(
                           "cell, applied to the most-attacked cells until the controlled attacks reach the share of",
                           "all attacks Kevan controlled in the window's own years; the number of cells grows and",
                           "shrinks with the outbreak. Kevan's area keeps its observed control in the forecast start",
-                          "year. Counterfactual (not in the default): 'noControl': no control at all, the forecast",
+                          "year. Not in the default: 'treatLastShare': as treatShare, with the shares of the forecast start",
+                          "year only (the control effort stays as it last was). Counterfactual: 'noControl': no control at all, the forecast",
                           "start year's observed control removed too; 'actualShare': each forecast year Kevan's own",
                           "share for that year (as treatShare, with that year's controlled share of all attacks and",
                           "of a treated cell). Yearly totals of each scenario go to outbreakSize_<run>.csv.")),
@@ -2831,13 +2832,14 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
       if (NROW(sy)) maDT <- treatShare(maDT, sy$share, sy$prop)
     }
   }
-  if (identical(suppression, "treatShare")) {
-    kc <- kevanControl[year >= StartTrainingYear & year <= EndTrainingYear]
-    propTreat <- sum(kc$sumProp) / max(sum(kc$treatedCells), 1)
-    shareTreat <- sum(kc$sumControlled) / max(sum(kc$sumInfestations), 1)
+  if (suppression %in% c("treatShare", "treatLastShare")) {
+    ctlStart <- if (identical(suppression, "treatLastShare")) EndTrainingYear else StartTrainingYear
+    ctlShares <- controlShares(kevanControl, ctlStart, EndTrainingYear)
+    propTreat <- ctlShares$propTreat
+    shareTreat <- ctlShares$shareTreat
     message("Simulated suppression: ", round(shareTreat, 2), " of all attacks controlled a year, ",
             round(propTreat, 2), " of each treated cell, most-attacked first (Kevan's records ",
-            StartTrainingYear, "-", EndTrainingYear, ")")
+            ctlStart, "-", EndTrainingYear, ")")
     if (!"CONTROLLED" %in% names(maDTOrig))
       maDT <- treatShare(maDT, shareTreat, propTreat)
   }
@@ -3056,6 +3058,14 @@ treatLargest <- function(dt, nTreat, propTreat) {
   ctl[top] <- dt$ATKTREES[top] * propTreat
   set(dt, NULL, "CONTROLLED", ctl)
   dt
+}
+
+## The control effort in Kevan's records of years `from` to `to`: the share of all attacks that was controlled
+## (shareTreat) and the mean controlled share of a treated cell (propTreat)
+controlShares <- function(kevanControl, from, to) {
+  kc <- kevanControl[year >= from & year <= to]
+  list(shareTreat = sum(kc$sumControlled) / max(sum(kc$sumInfestations), 1),
+       propTreat = sum(kc$sumProp) / max(sum(kc$treatedCells), 1))
 }
 
 ## Simulated suppression: propTreat of a cell's attacks controlled, most-attacked cells first, until
