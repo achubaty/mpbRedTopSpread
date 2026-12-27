@@ -111,7 +111,8 @@ defineModule(sim, list(
                           "all attacks Kevan controlled in the window's own years; the number of cells grows and",
                           "shrinks with the outbreak. Kevan's area keeps its observed control in the forecast start",
                           "year. Not in the default: 'treatLastShare': as treatShare, with the shares of the forecast start",
-                          "year only (the control effort stays as it last was). Counterfactual: 'noControl': no control at all, the forecast",
+                          "year only (the control effort stays as it last was); 'treatLearnedLastShare': that same share of all",
+                          "attacks, spread over the cells as 'treatLearned' does, not most-attacked first. Counterfactual: 'noControl': no control at all, the forecast",
                           "start year's observed control removed too; 'actualShare': each forecast year Kevan's own",
                           "share for that year (as treatShare, with that year's controlled share of all attacks and",
                           "of a treated cell). Yearly totals of each scenario go to outbreakSize_<run>.csv.")),
@@ -2844,10 +2845,15 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
       maDT <- treatShare(maDT, shareTreat, propTreat)
   }
   ctlModel <- NULL
-  if (identical(suppression, "treatLearned")) {
+  if (suppression %in% c("treatLearned", "treatLearnedLastShare")) {
     tr <- kevanCells[year >= StartTrainingYear & year <= EndTrainingYear]
     ctlModel <- learnControl(tr)
     propTreat <- ctlModel$propTreat
+    if (identical(suppression, "treatLearnedLastShare")) {
+      ctlModel$shareTreat <- controlShares(kevanControl, EndTrainingYear, EndTrainingYear)$shareTreat
+      message("  scaled so that ", round(ctlModel$shareTreat, 2), " of all attacks are controlled (his share in ",
+              EndTrainingYear, ")")
+    }
     message("Simulated suppression: P(cell treated) from its attacks and last year's (logit coefs ",
             paste(round(coef(ctlModel$glm), 2), collapse = ", "), "), ", round(propTreat, 2),
             " of a treated cell (Kevan's records ", StartTrainingYear, "-", EndTrainingYear, ")")
@@ -3094,13 +3100,23 @@ learnControl <- function(tr) {
 
 ## Each cell's expected control: P(treated | its attacks, its attacks last year in `prev` (pixel, ATKTREES))
 ## x the share controlled in a treated cell x its attacks. perKevanCell converts attacks per cell to attacks per
-## 500 m cell (Kevan's grid), the scale the regression was fitted on.
+## 500 m cell (Kevan's grid), the scale the regression was fitted on. With ctlModel$shareTreat, the regression's
+## intercept is shifted so that this share of all attacks is controlled (at most every cell treated).
 treatLearned <- function(dt, prev, ctlModel, perKevanCell = 1) {
   if (is.null(ctlModel$glm)) return(set(dt, NULL, "CONTROLLED", 0)[])
   prevInf <- prev$ATKTREES[match(dt$pixel, prev$pixel)]
   prevInf[is.na(prevInf)] <- 0
   pT <- predict(ctlModel$glm, type = "response",
                 newdata = data.frame(inf = dt$ATKTREES * perKevanCell, prevInf = prevInf * perKevanCell))
+  if (!is.null(ctlModel$shareTreat)) {
+    ## the share of the treated cells' attacks needed, over the attacks: mean of pT weighted by attacks
+    want <- ctlModel$shareTreat / ctlModel$propTreat
+    w <- dt$ATKTREES / sum(dt$ATKTREES)
+    eta <- qlogis(pmin(pmax(pT, 1e-12), 1 - 1e-12))
+    off <- function(a) sum(w * plogis(eta + a)) - want
+    pT <- if (want >= 1) rep(1, NROW(dt)) else if (want <= 0) rep(0, NROW(dt)) else
+      plogis(eta + uniroot(off, c(-60, 60), tol = 1e-8)$root)
+  }
   set(dt, NULL, "CONTROLLED", pT * ctlModel$propTreat * dt$ATKTREES)
   dt
 }

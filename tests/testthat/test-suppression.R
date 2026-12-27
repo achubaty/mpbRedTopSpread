@@ -43,6 +43,15 @@ test_that("treatLearned treats large, persistent cells most, from the window's o
   expect_true(share[2] > share[1])                       # bigger cells more likely treated
   expect_true(share[3] > share[2])                       # attacked last year: more likely treated
   expect_true(all(out$CONTROLLED <= 0.8 * out$ATKTREES))
+  ## treatLearnedLastShare: the same pattern, scaled to a given share of all attacks
+  for (sh in c(0.1, 0.5, 0.7)) {
+    o2 <- treatLearned(data.table::copy(dt), data.table::data.table(pixel = 3L, ATKTREES = 50), c(m, shareTreat = sh))
+    expect_equal(sum(o2$CONTROLLED), sh * sum(dt$ATKTREES), tolerance = 1e-5)
+    expect_false(is.unsorted(o2$CONTROLLED / o2$ATKTREES))
+  }
+  all3 <- treatLearned(data.table::copy(dt), dt[0], c(m, shareTreat = 0.95))  # more than every cell treated at 0.8
+  expect_equal(all3$CONTROLLED, 0.8 * dt$ATKTREES)
+  expect_equal(treatLearned(data.table::copy(dt), dt[0], c(m, shareTreat = 0))$CONTROLLED, c(0, 0, 0))
   none <- learnControl(transform(tr, ctl = 0))
   expect_equal(treatLearned(data.table::copy(dt), dt[0], none)$CONTROLLED, c(0, 0, 0))
 })
