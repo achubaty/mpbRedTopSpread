@@ -23,3 +23,13 @@ test_that("paramIndex() carries a finite maxGrowthRate and leaves the parameter 
   expect_equal(b$maxGrowthRate, 5)
   expect_equal(a$nKernelAndExtra, b$nKernelAndExtra)
 })
+
+test_that("with growthByYear the cap is on the forecast year's total growth, and not in the fit", {
+  dt <- data.table::data.table(pixel = 1:2, ATKTREES = c(10, 100), CLIMATE = 0)
+  p <- c(p_growthR0 = log(8), p_growthClimate = 0, p_growthK = 1e9) # the typical year: x 8
+  g <- function(...) grow(data.table::copy(dt), "Ricker", 1, NULL, p, list(maxGrowthRate = 5, growthSd = 1L, ...))$greenTreesYr_t
+  expect_equal(g(), c(80, 800), tolerance = 1e-6) # the fit: each year's growth is not known yet
+  expect_equal(g(yearGrowth = 1), c(50, 500), tolerance = 1e-6)
+  expect_equal(g(yearGrowth = 0.25), c(20, 200), tolerance = 1e-6)
+  expect_equal(g(yearGrowth = 3), c(50, 500), tolerance = 1e-6)
+})

@@ -119,8 +119,7 @@ objFunInner <- function(
   growDataset = "Ricker",
   growthData = NULL,
   hostCumDT = NULL, pIdx = NULL, hostHaPerPixel = NULL, # pIdx: paramIndex(); hostCumDT: hostDepletion = "fit"
-  hostLeft = NULL, # hostDepletion = "fitFraction", predict: each cell's share of its susceptible pine still standing
-  yearGrowth = 1 # growthByYear, predict: the forecast year's growth, times the typical year's
+  hostLeft = NULL # hostDepletion = "fitFraction", predict: each cell's share of its susceptible pine still standing
 ) {
 
   mode <- mode[1]
@@ -185,7 +184,7 @@ objFunInner <- function(
     massAttacksDTYearsToPres <- rbindlist(massAttacksDTYearsToPres, idcol = "layerName")
   }
 
-  expectedNum <- out$val * yearGrowth # * 1125 * prod(res(massAttackRasStart))/1e4
+  expectedNum <- out$val # * 1125 * prod(res(massAttackRasStart))/1e4
   if (!is.null(pIdx$immigrants)) {
     ## immigrants from outside the study area, on top of the dispersers from inside it: 10^p - 1 trees,
     ##   spread over the scored cells, declining exponentially eastward from the study area's west edge

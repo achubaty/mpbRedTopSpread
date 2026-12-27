@@ -142,7 +142,8 @@ defineModule(sim, list(
                     paste("Boone2011fit / Ricker: the most a cell's beetles can multiply in a year (next year's attacked",
                           "trees per disperser tree, after the shift and the growth covariates), in the fit and in",
                           "forecasts. Boone's own curve peaks at about 1.7; the fitted shift and covariates are not",
-                          "bounded. Inf: no cap.")),
+                          "bounded. With growthByYear only the forecasts are capped (the year's growth included).",
+                          "Inf: no cap.")),
     defineParameter("fitBooneShift", "logical", TRUE, NA, NA,
                     paste("Boone2011fit: FALSE fixes p_booneShift at 0, so growth is Boone's own curve on the fitted",
                           "density scale (p_booneLog10Scale): growth beyond it is left to immigration.")),
@@ -1807,7 +1808,9 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
     p <- c(p, p_booneLog10Scale = 0, p_booneShift = 0)
     fitShift <- !isFALSE(params$fitBooneShift)
     lower <- c(lower, -1, if (fitShift) -2 else 0)
-    upper <- c(upper, 3, if (fitShift) 4 else 0) # booneShift's upper was 2: fits sat on it
+    ## booneShift's upper was 2 and the density scale's 3: fits sat on them. From about 10^4 growth is the same at
+    ## every density
+    upper <- c(upper, 6, if (fitShift) 4 else 0)
     if (isTRUE(pIdx$booneCrowding)) {
       p <- c(p, p_booneLog10Crowding = log10(0.03)) # Boone's own coefficient
       lower <- c(lower, -4); upper <- c(upper, 0)
@@ -2268,8 +2271,12 @@ grow <- function(massAttacksDT, dataset, HaPerPixel, growthData, p = NULL, pIdx 
   if (!is.null(p) && length(pIdx$cov))
     massAttacksDT[, greenTreesYr_t := greenTreesYr_t *
                     exp(as.vector(as.matrix(.SD) %*% as.numeric(p[pIdx$cov]))), .SDcols = names(pIdx$cov)]
-  ## maxGrowthRate: no cell's beetles multiply by more than this in a year
-  if (!is.null(pIdx$maxGrowthRate))
+  ## growthByYear: a forecast year's growth, times the typical year's (predictInner() sets it)
+  if (!is.null(pIdx$yearGrowth)) massAttacksDT[, greenTreesYr_t := greenTreesYr_t * pIdx$yearGrowth]
+  ## maxGrowthRate: no cell's beetles multiply by more than this in a year, the year's own growth included. Not in
+  ## growthByYear's fit, where the year's growth is still unknown here (yearLogLik() integrates over it): capping the
+  ## typical year alone let fits put every cell at the cap and hold it down with the years' growth, all below 1
+  if (!is.null(pIdx$maxGrowthRate) && (is.null(pIdx$growthSd) || !is.null(pIdx$yearGrowth)))
     massAttacksDT[has, greenTreesYr_t := pmin(greenTreesYr_t, pIdx$maxGrowthRate * dispersers[has])]
 
   return(massAttacksDT)
@@ -2945,6 +2952,7 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
     # messageColoured("Starting with fit using:", startLabel, " to ", endLabel,
     #                 ", predict: ", tail(predictYears, 1), ", on: ", t1Nam, colour = "green")
 
+    if (!is.null(pIdx$growthSd)) pIdx$yearGrowth <- growthDraws[py]
     if (growthNeighbourhood > 1) maDT <- neighbourhoodDispersers(maDT, massAttacksStack[[1]], growthNeighbourhood)
     massAttacksDT_t0_1Yr <- growPredict(maDT,
                                             # sim$predictedDT,
@@ -2995,7 +3003,7 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
       p = p, dispersalKernel = dispersalKernel,
       maxDistance = maxDistance,
       # objFunValOnFail = 1e3,
-      omitPastPines = omitPastPines, yearGrowth = growthDraws[py],
+      omitPastPines = omitPastPines,
       mode = "predict", likelihoodCells = likelihoodCells, pIdx = pIdx,
       hostLeft = if (!is.null(pineStart)) {
         h <- terra::values(propPineRas, mat = FALSE) / pineStart
