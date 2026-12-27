@@ -2013,9 +2013,19 @@ forecastWindowCols <- c("NYearsTraining", "StartTrainingYear", "EndTrainingYear"
 scoreForecasts <- function(dt, topN) {
   dt[, {
     o <- order(pred, decreasing = TRUE)
-    c(predObsMetrics(pred, obs), list(captureAUC = captureArea(pred, obs)),
+    c(predObsMetrics(pred, obs), list(AUCPR = averagePrecision(pred, obs), captureAUC = captureArea(pred, obs)),
       setNames(lapply(topN, function(n) 100 * sum(obs[head(o, n)]) / sum(obs)), paste0("top", topN, "Pct")))
   }, by = forecastWindowCols]
+}
+
+#' Area under the precision-recall curve (average precision): the precision (share of the cells called attacked that
+#' are) averaged over the attacked cells, highest forecast first. Unlike the AUC it gives no credit for the many
+#' unattacked cells far from any attack. Tied forecasts enter together. No skill: the share of cells attacked.
+averagePrecision <- function(pred, obs) {
+  att <- obs > 0
+  if (!any(att)) return(NA_real_)
+  g <- rowsum(cbind(1, att), -pred) # rows sorted by -pred: the highest forecast first
+  sum(g[, 2] * cumsum(g[, 2]) / cumsum(g[, 1])) / sum(att)
 }
 
 #' Area under the capture curve: the share of the observed infestations in the n cells with the highest

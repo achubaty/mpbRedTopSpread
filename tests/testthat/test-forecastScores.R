@@ -1,7 +1,7 @@
 ## the scoring functions alone, from the module file (no simInit)
 modFile <- test_path("..", "..", "mpbRedTopSpread.R")
 exprs <- parse(modFile, keep.source = FALSE)
-wanted <- c("pixelName", "predObsMetrics", "forecastWindowCols", "scoreForecasts", "kevanForecastObs",
+wanted <- c("pixelName", "predObsMetrics", "forecastWindowCols", "scoreForecasts", "averagePrecision", "kevanForecastObs",
             "wholeAreaScores", "captureArea", "neighbourTieBreak", "neighbourTieBreakXY")
 for (e in exprs)
   if (is.call(e) && identical(e[[1]], as.name("<-")) && as.character(e[[2]]) %in% wanted)
@@ -88,4 +88,15 @@ test_that("neighbourTieBreakXY matches the raster version on a grid, and works o
   v2 <- neighbourTieBreakXY(xy[, 1] + runif(49, -0.3, 0.3), xy[, 2], vals) # not an exact grid
   expect_equal(order(v2)[47:49], order(v)[47:49])
   expect_equal(neighbourTieBreakXY(1:3, 1:3, c(0, 0, 0)), c(0, 0, 0))
+})
+
+test_that("averagePrecision: 1 when perfect, the share attacked when all tied, ties enter together", {
+  expect_equal(averagePrecision(10:1, c(3, 1, rep(0, 8))), 1)
+  expect_equal(averagePrecision(rep(0, 10), c(1, rep(0, 9))), 0.1)
+  expect_equal(averagePrecision(3:1, c(0, 1, 1)), (1 / 2 + 2 / 3) / 2)
+  expect_equal(averagePrecision(c(2, 2, 1), c(0, 1, 0)), 1 / 2)
+  expect_true(is.na(averagePrecision(3:1, c(0, 0, 0))))
+  dt <- data.table::data.table(NYearsTraining = 1, StartTrainingYear = 2009, EndTrainingYear = 2010, PredictedYear = 2011,
+                               ForecastHorizon = 1, pred = 3:1, obs = c(0, 1, 1))
+  expect_equal(scoreForecasts(dt, 1)$AUCPR, averagePrecision(dt$pred, dt$obs))
 })
