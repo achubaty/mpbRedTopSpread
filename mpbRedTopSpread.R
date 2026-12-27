@@ -242,6 +242,15 @@ defineModule(sim, list(
                           "inside it: a number of attacked trees (p_log10ImmigrantsPlus1 = log10(1 + trees); 0 is none)",
                           "spread over the scored cells, declining exponentially eastward from the study area's west",
                           "edge (p_immigrantDecayPerKm; 0 is even). likelihoodCells = 'allPine' only.")),
+    defineParameter("immigrationByYear", "logical", FALSE, NA, NA,
+                    paste("immigration = TRUE: the number of immigrants is a random effect of the year, lognormal, with",
+                          "its median (p_log10ImmigrantsMedian) and sd (p_log10ImmigrantsSd) fitted in each window from",
+                          "its own years; FALSE: one number, the same every year. Forecasts use the median; nForecastSims",
+                          "draws a number for each forecast year. Needs several transitions to estimate the sd.")),
+    defineParameter("nForecastSims", "integer", 0L, 0L, NA,
+                    paste("validate: this many simulations of each forecast, each year's attacks drawn as negative binomial",
+                          "counts and (immigrationByYear) its immigrants from their fitted distribution. The total",
+                          "attacked trees per year go to forecastSims_*.csv; 0: none.")),
     defineParameter("seedFits", "character", NA, NA, NA,
                     paste("Run names (folders under the outputs folder) whose best fit for the same window starts",
                           "DEoptim's population, mapped onto this model (no immigrants; a single Weibull as",
@@ -588,7 +597,7 @@ dispersalFit <- function(sim) {
                               print(paste0("Starting ", doing))
                               ## only the model's parameters: which hosts or windows run does not change a fit's Cache key
                               params <- P(sim)[setdiff(names(P(sim)), c("coresListForFitting", "coresForPrediction",
-                                                                        "windowsToFit", "omitTransitions"))]
+                                                                        "windowsToFit", "omitTransitions", "nForecastSims"))]
                               params$type <- "fit"
                               for (i in 1:2) {
                                 df <- dispersalFitIndiv(quotedSpread = quotedSpread,
@@ -1120,15 +1129,15 @@ Validate <- function(sim) {
   forecastsAll <- list()
   scoresAll <- list()
   sizesAll <- list()
+  simsAll <- list()
   if (!length(Par$suppressionScenarios)) stop("suppressionScenarios is empty: give at least one, e.g. 'none'")
   for (suppression in Par$suppressionScenarios) {
-    outs <- parFun(rownum = seq_len(NROW(veShort)),
-             function(rownum) {
+    forecastFun <- function(rownum, FUN, funName, ...) {
                list2env(veShort[rownum,], environment()) # startLabel, endLabel, file, PredictedYear, StartTrainingYear, EndTrainingYear
                # Sys.sleep(runif(1, 0, 10)) # for parallel runs
 
                # function(startLabel, endLabel, file, PredictedYear, StartTrainingYear, EndTrainingYear) {
-               predictInner(file, objsToExport, simLs = ls(sim), simEnvir = envir(sim),
+               FUN(..., file = file, objsToExport = objsToExport, simLs = ls(sim), simEnvir = envir(sim),
                             EndTrainingYear = EndTrainingYear, PredictedYear = PredictedYear,
                             StartTrainingYear = StartTrainingYear, endLabel = endLabel, startLabel = startLabel,
                             massAttacksDT = sim$massAttacksDT, massAttacksStack = sim$massAttacksStack,
@@ -1163,14 +1172,27 @@ Validate <- function(sim) {
                                     "windDirStack", "windSpeedStack", "climateSuitabilityMaps",
                                     "rasTemplate", "simEnvir"),
                        .cacheExtra = digs,
-                       .functionName = paste("predictInner", suppression, StartTrainingYear, EndTrainingYear, PredictedYear, sep = "_"))
+                       .functionName = paste(funName, suppression, StartTrainingYear, EndTrainingYear, PredictedYear, sep = "_"))
                # }
-             }, SIMPLIFY = FALSE) # each element is a list of per-year tables; simplifying drops that level when all have one year
+             }
+    outs <- parFun(rownum = seq_len(NROW(veShort)),
+                   function(rownum) forecastFun(rownum, predictInner, "predictInner"),
+                   SIMPLIFY = FALSE) # each element is a list of per-year tables; simplifying drops that level when all have one year
     names(outs) <- veShort$file
     bad <- vapply(outs, inherits, logical(1), "try-error")
     if (any(bad)) # the parallel cores return the error, which rbindlist() below would hide
       stop("predictInner failed for ", sum(bad), " of ", length(outs), " forecasts; the first, ",
            names(outs)[which(bad)[1]], ": ", conditionMessage(attr(outs[[which(bad)[1]]], "condition")))
+    if (Par$nForecastSims > 0) {
+      sims <- parFun(rownum = seq_len(NROW(veShort)),
+                     function(rownum) forecastFun(rownum, predictSims, "predictSims", nSims = Par$nForecastSims),
+                     SIMPLIFY = FALSE)
+      bad <- vapply(sims, inherits, logical(1), "try-error")
+      if (any(bad)) stop("predictSims failed for ", sum(bad), " of ", length(sims), " windows; the first: ",
+                         conditionMessage(attr(sims[[which(bad)[1]]], "condition")))
+      simsAll[[suppression]] <- rbindlist(Map(function(d, i) data.table(veShort[i, c(sty, ety), with = FALSE], d),
+                                              sims, seq_along(sims)))
+    }
 
     res <- rbindlist(lapply(outs, rbindlist, idcol = "predictYear"), idcol = "file")
 
@@ -1246,6 +1268,9 @@ Validate <- function(sim) {
                         observed = terra::global(sim$massAttacksStack, "sum", na.rm = TRUE)[[1]])
   sizes <- obsSize[rbindlist(sizesAll, idcol = "Suppression"), on = "PredictedYear"]
   data.table::fwrite(sizes, file.path(outputPath(sim), paste0("outbreakSize_", Par$.runName, outSuffix, ".csv")))
+  if (length(simsAll))
+    data.table::fwrite(obsSize[rbindlist(simsAll, idcol = "Suppression"), on = "PredictedYear"],
+                       file.path(outputPath(sim), paste0("forecastSims_", Par$.runName, outSuffix, ".csv")))
   fn <- file.path(outputPath(sim), paste0("CCM_forecasts_", Par$.runName, outSuffix, ".csv"))
   data.table::fwrite(sim$forecastsForKevan, fn)
   message("Wrote ", NROW(sim$forecastsForKevan), " rows (", NROW(windows), " windows x ",
@@ -1748,8 +1773,13 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
   if (!is.null(pIdx$immigrants)) {
     if (!identical(params$likelihoodCells, "allPine")) stop("immigration needs likelihoodCells = 'allPine'")
     ## 0 to 1e8 trees; 0 to 0.05 per km (an e-folding distance of 20 km or more; 0 is even)
-    p <- c(p, p_log10ImmigrantsPlus1 = 3, p_immigrantDecayPerKm = 0.005)
-    lower <- c(lower, 0, 0); upper <- c(upper, 8, 0.05)
+    if (is.null(pIdx$immigrantSd)) {
+      p <- c(p, p_log10ImmigrantsPlus1 = 3, p_immigrantDecayPerKm = 0.005)
+      lower <- c(lower, 0, 0); upper <- c(upper, 8, 0.05)
+    } else {
+      p <- c(p, p_log10ImmigrantsMedian = 3, p_immigrantDecayPerKm = 0.005, p_log10ImmigrantsSd = 1)
+      lower <- c(lower, -1, 0, 0.05); upper <- c(upper, 6, 0.05, 3)
+    }
   }
   if (!is.null(pIdx$cov)) {
     p <- c(p, setNames(rep(0, length(pIdx$cov)), sub("^COV_", "p_growthCov_", names(pIdx$cov))))
@@ -2755,7 +2785,8 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
                          growthNeighbourhood = 1L, immigrationOn = TRUE, forecastRounding = FALSE,
                          forecastExpectedGrowth = FALSE,
                          forecastWind = "observed", kevanCells = NULL, perKevanCell = 1,
-                         growthCovariateForecast = "observed") {
+                         growthCovariateForecast = "observed",
+                         simSeed = NULL) { # a number: one simulation, not the expected attacks (nForecastSims)
   DEout <- readRDS(file)
   maDTOrig <- copy(massAttacksDT)
   attackedTreesName <- colNameForPrediction
@@ -2765,7 +2796,8 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
   p <- tail(DEout, 1)$member$bestmemit
   ## fits since 2026-12-11 search log10(mean distance); their bounds say so (log10 of 250 m is 2.4)
   if (tail(DEout, 1)$member$upper[1] < 10) p[1] <- 10^p[1]
-  if (!immigrationOn && !is.null(pIdx$immigrants)) p[[pIdx$immigrants]] <- 0 # forecastImmigration = FALSE: no immigrants
+  if (!immigrationOn && !is.null(pIdx$immigrants)) # forecastImmigration = FALSE: no immigrants
+    p[[pIdx$immigrants]] <- if (is.null(pIdx$immigrantSd)) 0 else -Inf
   if (is.null(hostPerHa)) { # hostDepletion = "fit" or "fitFraction"
     hostPerHa <- 10^p[[pIdx$host]]
     message("Host for depletion (fitted): ", signif(hostPerHa, 3), " attacks per ha of full pine")
@@ -2781,6 +2813,13 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
   predictYears <- seq(EndTrainingYear, PredictedYear)[-1]
   fitYears <- seq(StartTrainingYear, EndTrainingYear)
   fitYearsTrunc <- fitYears[-1]
+  immigrantDraws <- NULL
+  if (!is.null(simSeed)) {
+    set.seed(simSeed)
+    if (immigrationOn && !is.null(pIdx$immigrantSd))
+      immigrantDraws <- drawImmigrants(length(predictYears), p[[pIdx$immigrants]], p[[pIdx$immigrantSd]],
+                                       length(fitYearsTrunc))
+  }
   # fitYearsNam <- paste0("X", fitYears)
 
   # Lower the propPineRas based on the year(s) prior to the endLabel (also endTrainingYear)
@@ -2908,7 +2947,7 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
                                             HaPerPixel = HaPerPixel, p = p, pIdx = pIdx)
 
     ## after the first year maDT holds expected attacks, not trees: grow the count each cell could have
-    if (forecastExpectedGrowth && py > 1 && !forecastRounding)
+    if (forecastExpectedGrowth && py > 1 && !forecastRounding && is.null(simSeed))
       massAttacksDT_t0_1Yr <- nbExpectedGrowth(maDT, if (is.null(pIdx$nbSize)) 0.2 else 10^p[[pIdx$nbSize]],
                                                function(d) growPredict(d, NULL, colNameForPrediction, growDataset,
                                                                        growthData, HaPerPixel, p = p, pIdx = pIdx))
@@ -2932,6 +2971,7 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
       # debug(objFunInner)
     }
 
+    if (!is.null(immigrantDraws)) p[[pIdx$immigrants]] <- immigrantDraws[py]
     out <- objFunInner(
       quotedSpread,
       toCells = toCells,
@@ -2951,11 +2991,13 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
         h[!is.finite(h)] <- 1 # no pine in the map: nothing to deplete (hostLeftFraction())
         if (hostDepletionOn) h else NULL
       }
-    ) |> Cache(useCache = identical(py, 1L),
+    ) |> Cache(useCache = identical(py, 1L) && is.null(simSeed),
                omitArgs = c("quotedSpread", "propPineRas", "windDirStack", "windSpeedStack", "rasTemplate"),
                .cacheExtra = digs, verbose = 0)
     draw1 <- rnbinom(n = length(out), mu = out, size = 0.2)
-    draw <- if (forecastRounding) round(out) else out
+    draw <- if (!is.null(simSeed))
+      rnbinom(length(out), mu = as.numeric(out), size = if (is.null(pIdx$nbSize)) 0.2 else 10^p[[pIdx$nbSize]])
+    else if (forecastRounding) round(out) else out
     # pred <- data.table(numAttackedTreesExpected = out, pixels = toCells, numAttackedTrees = draw)
     pred <- data.table(out, toCells, draw) |>
       setNames(c(attackedTreesExpectedName, pixelName, attackedTreesName))
@@ -2972,7 +3014,7 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
 
     dt[[t1Nam]] <- pred
 
-    if (isTRUE(attr(out, ".Cache")$newCache) || is.null(attr(out, ".Cache"))) {
+    if (is.null(simSeed) && (isTRUE(attr(out, ".Cache")$newCache) || is.null(attr(out, ".Cache")))) {
       predOutFilename <- file.path(outputPath, currentModule, 'preds',
                                    paste0(paste("pred", .runName, suppression, if (!hostDepletionOn) "noDepletion",
                                                 if (!immigrationOn) "noImmigration", startLabel,
@@ -3022,6 +3064,16 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
 }
 
 
+
+## nForecastSims simulations of a window's forecast: the total attacked trees by simulation and forecast year.
+## `...`: predictInner()'s arguments
+predictSims <- function(nSims, ..., colNameForPrediction) {
+  rbindlist(lapply(seq_len(nSims), function(s) {
+    d <- suppressMessages(predictInner(..., colNameForPrediction = colNameForPrediction, simSeed = s))
+    data.table(sim = s, PredictedYear = as.integer(sub("X", "", names(d))),
+               total = vapply(d, function(x) sum(x[[colNameForPrediction]]), numeric(1)))
+  }))
+}
 
 ## forecastWind = "meanToEnd": per cell, the mean wind vector over the flight years up to endYear (the layers
 ## named by year), as a direction (degrees, the convention of windDirStack) and a speed (its length)
@@ -3246,6 +3298,7 @@ paramIndex <- function(dispersalKernel, params) {
   if (isTRUE(params$immigration)) {
     out$immigrants <- (i <- i + 1L)
     out$immigrantDecay <- (i <- i + 1L)
+    if (isTRUE(params$immigrationByYear)) out$immigrantSd <- (i <- i + 1L)
   }
   covs <- params$growthCovariates
   if (length(covs) && !all(is.na(covs))) {

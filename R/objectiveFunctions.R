@@ -190,7 +190,17 @@ objFunInner <- function(
     ##   spread over the scored cells, declining exponentially eastward from the study area's west edge
     xKm <- (terra::xFromCell(rasterTemplate, toCells) - terra::xmin(rasterTemplate)) / 1000
     w <- exp(-p[[pIdx$immigrantDecay]] * xKm)
-    expectedNum <- expectedNum + (10^p[[pIdx$immigrants]] - 1) * w / sum(w)
+    ## immigrationByYear: the number differs between years, lognormal (10^p is its median, or a forecast year's draw);
+    ##   the fit integrates over each year's unknown number (immigrantLogLik())
+    byYear <- !is.null(pIdx$immigrantSd)
+    immShare <- w / sum(w)
+    if (byYear && identical(mode, "fit")) {
+      hl <- if (is.null(hostLeft)) 1 else hostLeft[toCells]
+      return(-round(immigrantLogLik(round(ATKTREESNextYear), expectedNum * hl, immShare * hl,
+                                    if (is.null(pIdx$nbSize)) 0.2 else 10^p[[pIdx$nbSize]],
+                                    p[[pIdx$immigrants]], p[[pIdx$immigrantSd]]), 3))
+    }
+    expectedNum <- expectedNum + (10^p[[pIdx$immigrants]] - if (byYear) 0 else 1) * immShare
   }
   ## hostDepletion = "fitFraction": a cell's attacks scale with the share of its susceptible pine still standing
   if (!is.null(hostLeft)) expectedNum <- expectedNum * hostLeft[toCells]
@@ -221,6 +231,39 @@ objFunInner <- function(
     # out <- rnbinom(n = length(expectedNum), mu = expectedNum*p_rescaler, size = 0.2)
   }
   return(out)
+}
+
+## immigrationByYear: one transition's log likelihood, integrated over its unknown number of immigrants I, where
+## log10(I) ~ Normal(m, s). obs: the cells' attacked trees; local: those expected from beetles inside the area; share:
+## each cell's share of the immigrants; size: the negative binomial size. The integrand's peak is found first (a coarse
+## grid, then optimize()), then 11 points one curvature-sd apart are summed (trapezoid).
+immigrantLogLik <- function(obs, local, share, size, m, s) {
+  att <- obs > 0
+  ll <- function(x) {
+    mu <- local + 10^x * share
+    sum(dnbinom(obs[att], mu = mu[att], size = size, log = TRUE)) - size * sum(log1p(mu[!att] / size)) +
+      dnorm(x, m, s, log = TRUE)
+  }
+  grid <- sort(c(m, seq(min(m - 4 * s, -2), max(m + 4 * s, 7), length.out = 14)))
+  v <- vapply(grid, ll, numeric(1))
+  if (!any(is.finite(v))) return(-Inf)
+  i <- which.max(v)
+  pk <- optimize(ll, grid[c(max(i - 1, 1), min(i + 1, length(grid)))], maximum = TRUE, tol = 1e-3)
+  h <- 0.01
+  curv <- -(ll(pk$maximum + h) - 2 * pk$objective + ll(pk$maximum - h)) / h^2
+  step <- if (is.finite(curv) && curv > 1 / (4 * s^2)) 1 / sqrt(curv) else 2 * s
+  l <- vapply(pk$maximum + step * (-5:5), ll, numeric(1))
+  max(l) + log(sum(exp(l - max(l)))) + log(step)
+}
+
+## immigrationByYear, forecasts: log10 immigrants for nYears forecast years. The fitted median and sd come from only
+## nTransitions years, so each simulation first draws a sd and a median from their sampling distributions, then the
+## years; at most 10^6 trees (the fit's upper bound for the median).
+drawImmigrants <- function(nYears, m, s, nTransitions) {
+  if (nTransitions < 2) stop("immigrationByYear: a window with one transition has no year-to-year variation to draw from")
+  df <- nTransitions - 1
+  sdSim <- s * sqrt(nTransitions / rchisq(1, df)) # s is the maximum likelihood sd (divisor n)
+  pmin(rnorm(nYears, rnorm(1, m, sdSim / sqrt(nTransitions)), sdSim), 6)
 }
 
 ## hostDepletion = "fitFraction": each cell's share of its susceptible pine still standing at t0. pine: the cells'
