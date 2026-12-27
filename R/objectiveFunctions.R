@@ -119,7 +119,8 @@ objFunInner <- function(
   growDataset = "Ricker",
   growthData = NULL,
   hostCumDT = NULL, pIdx = NULL, hostHaPerPixel = NULL, # pIdx: paramIndex(); hostCumDT: hostDepletion = "fit"
-  hostLeft = NULL # hostDepletion = "fitFraction", predict: each cell's share of its susceptible pine still standing
+  hostLeft = NULL, # hostDepletion = "fitFraction", predict: each cell's share of its susceptible pine still standing
+  yearGrowth = 1 # growthByYear, predict: the forecast year's growth, times the typical year's
 ) {
 
   mode <- mode[1]
@@ -184,7 +185,7 @@ objFunInner <- function(
     massAttacksDTYearsToPres <- rbindlist(massAttacksDTYearsToPres, idcol = "layerName")
   }
 
-  expectedNum <- out$val # * 1125 * prod(res(massAttackRasStart))/1e4
+  expectedNum <- out$val * yearGrowth # * 1125 * prod(res(massAttackRasStart))/1e4
   if (!is.null(pIdx$immigrants)) {
     ## immigrants from outside the study area, on top of the dispersers from inside it: 10^p - 1 trees,
     ##   spread over the scored cells, declining exponentially eastward from the study area's west edge
@@ -196,9 +197,11 @@ objFunInner <- function(
     immShare <- w / sum(w)
     if (byYear && identical(mode, "fit")) {
       hl <- if (is.null(hostLeft)) 1 else hostLeft[toCells]
-      return(-round(immigrantLogLik(round(ATKTREESNextYear), expectedNum * hl, immShare * hl,
-                                    if (is.null(pIdx$nbSize)) 0.2 else 10^p[[pIdx$nbSize]],
-                                    p[[pIdx$immigrants]], p[[pIdx$immigrantSd]]), 3))
+      args <- list(round(ATKTREESNextYear), expectedNum * hl, immShare * hl,
+                   if (is.null(pIdx$nbSize)) 0.2 else 10^p[[pIdx$nbSize]],
+                   p[[pIdx$immigrants]], p[[pIdx$immigrantSd]])
+      return(-round(if (is.null(pIdx$growthSd)) do.call(immigrantLogLik, args) else
+        do.call(yearLogLik, c(args, p[[pIdx$growthSd]])), 3))
     }
     expectedNum <- expectedNum + (10^p[[pIdx$immigrants]] - if (byYear) 0 else 1) * immShare
   }
@@ -256,14 +259,37 @@ immigrantLogLik <- function(obs, local, share, size, m, s) {
   max(l) + log(sum(exp(l - max(l)))) + log(step)
 }
 
-## immigrationByYear, forecasts: log10 immigrants for nYears forecast years. The fitted median and sd come from only
-## nTransitions years, so each simulation first draws a sd and a median from their sampling distributions, then the
-## years; at most 10^6 trees (the fit's upper bound for the median).
-drawImmigrants <- function(nYears, m, s, nTransitions) {
-  if (nTransitions < 2) stop("immigrationByYear: a window with one transition has no year-to-year variation to draw from")
+## growthByYear: as immigrantLogLik(), integrated also over the year's growth: local is multiplied by exp(g), g ~ Normal(0, sg).
+## The peak over (g, log10(I)) is found first (a coarse grid, then optim()); then a grid of points one sd apart, along the
+## axes of the curvature at the peak, is summed.
+yearLogLik <- function(obs, local, share, size, m, s, sg) {
+  att <- obs > 0
+  oa <- obs[att]; la <- local[att]; sa <- share[att]; l0 <- local[!att]; s0 <- share[!att]
+  k <- sum(lgamma(oa + size) - lgamma(oa + 1)) + length(oa) * (size * log(size) - lgamma(size))
+  ll <- function(z) { # z: g / sg and (log10(I) - m) / s, standard normal
+    G <- exp(z[1] * sg); I <- 10^(m + z[2] * s)
+    mu <- G * la + I * sa
+    k + sum(oa * log(mu) - (oa + size) * log(mu + size)) - size * sum(log1p((G * l0 + I * s0) / size)) - sum(z^2) / 2 - log(2 * pi)
+  }
+  ## the immigrants' range reaches the data's, however far the fitted distribution is from it
+  grid <- as.matrix(expand.grid(c(-1.5, 0, 1.5), sort(c(0, seq(min(-4, (-2 - m) / s), max(4, (7 - m) / s), length.out = 14)))))
+  v <- apply(grid, 1, ll)
+  if (!any(is.finite(v))) return(-Inf)
+  pk <- optim(grid[which.max(v), ], function(z) { x <- -ll(z); if (is.finite(x)) x else 1e10 }, method = "BFGS", hessian = TRUE)
+  e <- eigen(pk$hessian, symmetric = TRUE)
+  step <- 1 / sqrt(pmax(e$values, 0.25)) # the prior alone has curvature 1
+  u <- as.matrix(expand.grid(-4:4, -4:4)) %*% (step * t(e$vectors))
+  l <- apply(sweep(u, 2, pk$par, "+"), 1, ll)
+  max(l) + log(sum(exp(l - max(l)))) + sum(log(step))
+}
+
+## Forecasts: nYears draws of a yearly random effect. The fitted median and sd come from only nTransitions years, so each
+## simulation first draws a sd and a median from their sampling distributions, then the years.
+drawYears <- function(nYears, m, s, nTransitions) {
+  if (nTransitions < 2) stop("a window with one transition has no year-to-year variation to draw from")
   df <- nTransitions - 1
   sdSim <- s * sqrt(nTransitions / rchisq(1, df)) # s is the maximum likelihood sd (divisor n)
-  pmin(rnorm(nYears, rnorm(1, m, sdSim / sqrt(nTransitions)), sdSim), 6)
+  rnorm(nYears, rnorm(1, m, sdSim / sqrt(nTransitions)), sdSim)
 }
 
 ## hostDepletion = "fitFraction": each cell's share of its susceptible pine still standing at t0. pine: the cells'

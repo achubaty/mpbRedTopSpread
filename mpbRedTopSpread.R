@@ -247,9 +247,14 @@ defineModule(sim, list(
                           "its median (p_log10ImmigrantsMedian) and sd (p_log10ImmigrantsSd) fitted in each window from",
                           "its own years; FALSE: one number, the same every year. Forecasts use the median; nForecastSims",
                           "draws a number for each forecast year. Needs several transitions to estimate the sd.")),
+    defineParameter("growthByYear", "logical", FALSE, NA, NA,
+                    paste("TRUE: growth is a random effect of the year too: the attacks from beetles inside the area are",
+                          "multiplied by exp(g), g normal with mean 0 and sd p_growthYearSd, fitted in each window from its",
+                          "own years. Forecasts use the typical year (g = 0); nForecastSims draws a g for each forecast",
+                          "year. Needs immigrationByYear = TRUE.")),
     defineParameter("nForecastSims", "integer", 0L, 0L, NA,
                     paste("validate: this many simulations of each forecast, each year's attacks drawn as negative binomial",
-                          "counts and (immigrationByYear) its immigrants from their fitted distribution. The total",
+                          "counts and (immigrationByYear, growthByYear) its immigrants and growth from their fitted distributions. The total",
                           "attacked trees per year go to forecastSims_*.csv; 0: none.")),
     defineParameter("seedFits", "character", NA, NA, NA,
                     paste("Run names (folders under the outputs folder) whose best fit for the same window starts",
@@ -1780,6 +1785,9 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
       p <- c(p, p_log10ImmigrantsMedian = 3, p_immigrantDecayPerKm = 0.005, p_log10ImmigrantsSd = 1)
       lower <- c(lower, -1, 0, 0.05); upper <- c(upper, 6, 0.05, 3)
     }
+    if (!is.null(pIdx$growthSd)) {
+      p <- c(p, p_growthYearSd = 0.3); lower <- c(lower, 0.02); upper <- c(upper, 2)
+    }
   }
   if (!is.null(pIdx$cov)) {
     p <- c(p, setNames(rep(0, length(pIdx$cov)), sub("^COV_", "p_growthCov_", names(pIdx$cov))))
@@ -2814,11 +2822,14 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
   fitYears <- seq(StartTrainingYear, EndTrainingYear)
   fitYearsTrunc <- fitYears[-1]
   immigrantDraws <- NULL
+  growthDraws <- rep(1, length(predictYears))
   if (!is.null(simSeed)) {
     set.seed(simSeed)
     if (immigrationOn && !is.null(pIdx$immigrantSd))
-      immigrantDraws <- drawImmigrants(length(predictYears), p[[pIdx$immigrants]], p[[pIdx$immigrantSd]],
-                                       length(fitYearsTrunc))
+      immigrantDraws <- pmin(drawYears(length(predictYears), p[[pIdx$immigrants]], p[[pIdx$immigrantSd]],
+                                       length(fitYearsTrunc)), 6) # at most 10^6 trees, the fit's upper bound for the median
+    if (!is.null(pIdx$growthSd))
+      growthDraws <- exp(drawYears(length(predictYears), 0, p[[pIdx$growthSd]], length(fitYearsTrunc)))
   }
   # fitYearsNam <- paste0("X", fitYears)
 
@@ -2984,7 +2995,7 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
       p = p, dispersalKernel = dispersalKernel,
       maxDistance = maxDistance,
       # objFunValOnFail = 1e3,
-      omitPastPines = omitPastPines,
+      omitPastPines = omitPastPines, yearGrowth = growthDraws[py],
       mode = "predict", likelihoodCells = likelihoodCells, pIdx = pIdx,
       hostLeft = if (!is.null(pineStart)) {
         h <- terra::values(propPineRas, mat = FALSE) / pineStart
@@ -3299,6 +3310,10 @@ paramIndex <- function(dispersalKernel, params) {
     out$immigrants <- (i <- i + 1L)
     out$immigrantDecay <- (i <- i + 1L)
     if (isTRUE(params$immigrationByYear)) out$immigrantSd <- (i <- i + 1L)
+  }
+  if (isTRUE(params$growthByYear)) {
+    if (is.null(out$immigrantSd)) stop("growthByYear needs immigration = TRUE and immigrationByYear = TRUE")
+    out$growthSd <- (i <- i + 1L)
   }
   covs <- params$growthCovariates
   if (length(covs) && !all(is.na(covs))) {
