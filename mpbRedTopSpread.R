@@ -3085,10 +3085,13 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
 
 
 ## nForecastSims simulations of a window's forecast: the total attacked trees by simulation and forecast year.
-## `...`: predictInner()'s arguments
-predictSims <- function(nSims, ..., colNameForPrediction) {
+## `...`: predictInner()'s other arguments. Each window has its own seeds, so the chance error of its draws is not shared
+## with the other windows; a window's seeds are the same in every suppression scenario, so scenarios compare on the same draws
+predictSims <- function(nSims, ..., StartTrainingYear, EndTrainingYear, colNameForPrediction) {
+  windowSeed <- 1e5 * (100 * (StartTrainingYear %% 100) + EndTrainingYear %% 100)
   rbindlist(lapply(seq_len(nSims), function(s) {
-    d <- suppressMessages(predictInner(..., colNameForPrediction = colNameForPrediction, simSeed = s))
+    d <- suppressMessages(predictInner(..., StartTrainingYear = StartTrainingYear, EndTrainingYear = EndTrainingYear,
+                                       colNameForPrediction = colNameForPrediction, simSeed = windowSeed + s))
     data.table(sim = s, PredictedYear = as.integer(sub("X", "", names(d))),
                total = vapply(d, function(x) sum(x[[colNameForPrediction]]), numeric(1)))
   }))
