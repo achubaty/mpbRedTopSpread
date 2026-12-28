@@ -374,7 +374,10 @@ defineModule(sim, list(
                   paste("validate: out-of-sample scores of each forecast (window x predicted year), also written",
                         "to forecastScores_<.runName>.csv. area 'kevan': on Kevan Rastello's grid against his",
                         "observed infestations; 'whole' (not fitting on his data): every study-area cell of the",
-                        "run's grid against the attacks it was fitted on.")),
+                        "run's grid against the attacks it was fitted on. Forecaster: 'model'; the null models",
+                        "'sameAsLastYear', 'sameAsLastYearNeighbours' and 'sameAsLastYearControl' (the neighbours",
+                        "map, its total from the control records; 'kevan' only); 'modelAndNeighbours', the mean",
+                        "rank of the model and sameAsLastYearNeighbours (no totals).")),
     createsOutput("ROCList", "list", "") ## TODO: DESCRIPTION NEEDED
   )
 ))
@@ -1133,6 +1136,7 @@ Validate <- function(sim) {
   } else 1
 
   forecastsAll <- list()
+  forKAll <- list()
   scoresAll <- list()
   sizesAll <- list()
   simsAll <- list()
@@ -1254,6 +1258,7 @@ Validate <- function(sim) {
       , c("NYearsTraining", sty, ety, "PredictedYear", "ForecastHorizon"), with = FALSE])
     fk <- forecastsOnKevanGrid(forK, sim$pointsA, sim$massAttacksStack, windows)
     forecastsAll[[suppression]] <- fk
+    forKAll[[suppression]] <- forK
 
     ## out of sample: no forecast year is in its window's fit
     scores <- list(kevan = scoreForecasts(kevanForecastObs(fk, sim$pointsA), Par$scoreTopN))
@@ -1301,6 +1306,17 @@ Validate <- function(sim) {
   fkNbr <- kNbr[forecastsAll[[1]][, -"CCM"], on = c("CellID", "EndTrainingYear")]
   set(fkNbr, which(is.na(fkNbr$CCM)), "CCM", 0)
   nbrScores <- list(kevan = scoreForecasts(kevanForecastObs(fkNbr, sim$pointsA), Par$scoreTopN))
+  ## null model "same as last year + control": the map of SALY+neighbours with its total from the control records
+  ## (salyControlFactor). Kevan's cells only: the records cover no other area
+  fkCtl <- copy(fkNbr)[, CCM := CCM * salyControlFactor(kevanControl, StartTrainingYear[1], EndTrainingYear[1],
+                                                        ForecastHorizon[1]), by = forecastWindowCols][!is.na(CCM)]
+  ctlScores <- scoreForecasts(kevanForecastObs(fkCtl, sim$pointsA), Par$scoreTopN)[, area := "kevan"]
+  ## the model and SALY+neighbours together, per suppression scenario (meanRank)
+  bothScores <- lapply(forecastsAll, function(fk) {
+    both <- fkNbr[, c(forecastWindowCols, "CellID", "CCM"), with = FALSE][fk, on = c(forecastWindowCols, "CellID")]
+    both[, CCM := meanRank(CCM, i.CCM), by = forecastWindowCols]
+    list(kevan = scoreForecasts(kevanForecastObs(both, sim$pointsA), Par$scoreTopN))
+  })
   if (isFALSE(Par$useKevan)) {
     forKSaly <- rbindlist(lapply(seq_len(NROW(windows)), function(i) {
       w <- windows[i]
@@ -1317,12 +1333,19 @@ Validate <- function(sim) {
                  pixel = px, CCM = v[px])
     }))
     nbrScores$whole <- wholeAreaScores(forKNbr, windows, sim$massAttacksStack, sim$rasterToMatch, Par$scoreTopN)
+    for (s in names(bothScores))
+      bothScores[[s]]$whole <- wholeAreaScores(forKAll[[s]], windows, sim$massAttacksStack, sim$rasterToMatch,
+                                               Par$scoreTopN, forKOther = forKNbr)
   }
+  bothScores <- rbindlist(lapply(bothScores, rbindlist, idcol = "area", fill = TRUE), idcol = "Suppression")
+  set(bothScores, NULL, c("predTotal", "predZeroOnAttacked", "R2log1p", "NSElog1p"), NA_real_) # ranks, not trees
   sim$forecastScores <- rbind(sim$forecastScores,
                               rbindlist(salyScores, idcol = "area", fill = TRUE)[, `:=`(Suppression = NA_character_,
                                                                                     Forecaster = "sameAsLastYear")],
                               rbindlist(nbrScores, idcol = "area", fill = TRUE)[, `:=`(Suppression = NA_character_,
                                                                                    Forecaster = "sameAsLastYearNeighbours")],
+                              ctlScores[, `:=`(Suppression = NA_character_, Forecaster = "sameAsLastYearControl")],
+                              bothScores[, Forecaster := "modelAndNeighbours"],
                               use.names = TRUE)
   fn <- file.path(outputPath(sim), paste0("forecastScores_", Par$.runName, outSuffix, ".csv"))
   data.table::fwrite(sim$forecastScores, fn)
@@ -2109,6 +2132,20 @@ neighbourTieBreakXY <- function(x, y, v, sigma = 1000, chunk = 500) {
   if (max(nb) > 0) v + 1e-6 * nb / max(nb) else v
 }
 
+#' Null model "same as last year + control", as a multiple of last year's total: the share of last year's attacked trees
+#' left uncontrolled x the new attacks per uncontrolled tree (the median of the window's own years), each forecast year.
+#' `control`: per year, sumInfestations and sumControlled. NA if a year of the window has no record.
+salyControlFactor <- function(control, start, end, horizon) {
+  d <- control[match(start:end, control$year), ]
+  left <- d$sumInfestations - d$sumControlled
+  growth <- stats::median(d$sumInfestations[-1] / left[-length(left)])
+  (left[length(left)] / d$sumInfestations[length(left)] * growth)^horizon
+}
+
+#' Two forecasts of the same cells together: the mean of each cell's two ranks (equal weights, nothing fitted). It orders
+#' the cells; it is not a number of trees.
+meanRank <- function(a, b) (rank(a) + rank(b)) / 2
+
 #' Kevan's grid: each forecast's CCM (all his cells) with his observed infestations in the predicted year.
 #' Forecast years his data do not have are dropped.
 kevanForecastObs <- function(forecastsForKevan, pointsA) {
@@ -2122,7 +2159,8 @@ kevanForecastObs <- function(forecastsForKevan, pointsA) {
 #' The run's own grid: every study-area cell (non-NA in rasterToMatch, aggregated to the fit's grid like
 #' massAttacksStack, so the same cells whatever the pine map), the forecast (0 where none) against the
 #' attacks fitted on (massAttacksStack). One forecast at a time; years with no attack layer are dropped.
-wholeAreaScores <- function(forK, windows, massAttacksStack, rasterToMatch, topN) {
+#' `forKOther`: a second forecast; the two are scored together (meanRank).
+wholeAreaScores <- function(forK, windows, massAttacksStack, rasterToMatch, topN, forKOther = NULL) {
   if (!inherits(rasterToMatch, "SpatRaster")) rasterToMatch <- terra::rast(rasterToMatch) # rast(SpatRaster) drops values
   inArea <- terra::not.na(rasterToMatch)
   fact <- round(terra::res(massAttacksStack)[1] / terra::res(inArea)[1])
@@ -2133,13 +2171,17 @@ wholeAreaScores <- function(forK, windows, massAttacksStack, rasterToMatch, topN
   w <- windows[paste0("X", PredictedYear) %in% names(massAttacksStack)]
   rbindlist(lapply(seq_len(NROW(w)), function(i) {
     win <- w[i]
-    pr <- forK[win, on = c("StartTrainingYear", "EndTrainingYear", "PredictedYear"), nomatch = NULL][
-      , .(pred = sum(CCM)), by = pixelName]
-    dt <- data.table(pixel = cells, obs = terra::values(massAttacksStack[[paste0("X", win$PredictedYear)]],
-                                                        mat = FALSE)[cells])
-    setnames(dt, "pixel", pixelName)
-    dt <- pr[dt, on = pixelName]
-    set(dt, which(is.na(dt$pred)), "pred", 0)
+    predOnCells <- function(f) {
+      pr <- f[win, on = c("StartTrainingYear", "EndTrainingYear", "PredictedYear"), nomatch = NULL][
+        , .(pred = sum(CCM)), by = pixelName]
+      v <- pr$pred[match(cells, pr[[pixelName]])]
+      v[is.na(v)] <- 0
+      v
+    }
+    pred <- predOnCells(forK)
+    if (!is.null(forKOther)) pred <- meanRank(pred, predOnCells(forKOther))
+    dt <- data.table(pred = pred, obs = terra::values(massAttacksStack[[paste0("X", win$PredictedYear)]],
+                                                      mat = FALSE)[cells])
     set(dt, which(is.na(dt$obs)), "obs", 0)
     scoreForecasts(cbind(win[rep(1L, NROW(dt))], dt), topN)
   }))

@@ -2,7 +2,8 @@
 modFile <- test_path("..", "..", "mpbRedTopSpread.R")
 exprs <- parse(modFile, keep.source = FALSE)
 wanted <- c("pixelName", "predObsMetrics", "forecastWindowCols", "scoreForecasts", "averagePrecision", "kevanForecastObs",
-            "wholeAreaScores", "captureArea", "neighbourTieBreak", "neighbourTieBreakXY")
+            "wholeAreaScores", "captureArea", "neighbourTieBreak", "neighbourTieBreakXY",
+            "salyControlFactor", "meanRank")
 for (e in exprs)
   if (is.call(e) && identical(e[[1]], as.name("<-")) && as.character(e[[2]]) %in% wanted)
     eval(e, environment())
@@ -99,4 +100,26 @@ test_that("averagePrecision: 1 when perfect, the share attacked when all tied, t
   dt <- data.table::data.table(NYearsTraining = 1, StartTrainingYear = 2009, EndTrainingYear = 2010, PredictedYear = 2011,
                                ForecastHorizon = 1, pred = 3:1, obs = c(0, 1, 1))
   expect_equal(scoreForecasts(dt, 1)$AUCPR, averagePrecision(dt$pred, dt$obs))
+})
+
+test_that("salyControlFactor: uncontrolled share x the window's median growth per uncontrolled tree, each year", {
+  ctl <- data.table(year = 2012:2009, sumInfestations = c(60, 100, 120, 100), sumControlled = c(45, 70, 80, 40))
+  ## growth per uncontrolled tree: 120/60, 100/40, 60/30 = 2, 2.5, 2; a quarter of the last year's trees are left
+  expect_equal(salyControlFactor(ctl, 2009, 2012, 1), 0.25 * 2)
+  expect_equal(salyControlFactor(ctl, 2009, 2012, 3), (0.25 * 2)^3)
+  expect_equal(salyControlFactor(ctl, 2010, 2011, 1), 0.3 * 2.5) # only the window's own years
+  expect_true(is.na(salyControlFactor(ctl, 2008, 2012, 1)))      # no record for 2008
+})
+
+test_that("two forecasts together are scored on the mean of their ranks", {
+  expect_equal(meanRank(c(0, 0, 5), c(1, 2, 3)), c(1.25, 1.75, 3))
+  expect_equal(meanRank(c(1, 2, 3), c(10, 200, 3000)), 1:3) # the size of a forecast does not matter
+  rtm <- terra::rast(nrows = 2, ncols = 2, xmin = 0, xmax = 4, ymin = 0, ymax = 4, crs = "EPSG:3400", vals = 1)
+  mas <- terra::setValues(rtm, c(0, 7, 0, 3)); names(mas) <- "X2011"
+  f <- function(pixel, CCM) data.table(StartTrainingYear = 2009L, EndTrainingYear = 2010L, PredictedYear = 2011L,
+                                       pixel = pixel, CCM = CCM)
+  a <- f(c(1L, 2L), c(2, 1)); b <- f(c(2L, 4L), c(9, 8)) # cells 1-4: ranks 4, 3, 1.5, 1.5 and 1.5, 4, 1.5, 3
+  s <- wholeAreaScores(a, win, mas, rtm, topN = 1, forKOther = b)
+  expect_equal(s$AUC, predObsMetrics(c(2.75, 3.5, 1.5, 2.25), c(0, 7, 0, 3))$AUC)
+  expect_equal(s$top1Pct, 70)
 })
