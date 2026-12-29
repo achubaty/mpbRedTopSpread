@@ -1,44 +1,47 @@
-## controlOffKevan = "kevanYear": controlFromKevan(), from the module file (no simInit)
-modFile <- test_path("..", "..", "mpbRedTopSpread.R")
-for (e in parse(modFile, keep.source = FALSE))
+## controlOffKevan = "kevanYear": the data hold the attacks left by control (functions from the module files, no simInit)
+modDir <- test_path("..", "..")
+for (f in c("mpbRedTopSpread.R", "R/objectiveFunctions.R")) for (e in parse(file.path(modDir, f), keep.source = FALSE))
   if (is.call(e) && identical(e[[1]], as.name("<-")) &&
-      as.character(e[[2]])[1] %in% c("controlFromKevan", "kevanControlCells", "learnControl", "treatLearned"))
+      as.character(e[[2]])[1] %in% c("kevanControlByYear", "uncontrolledFromKevan", "scenarioUncontrolled", "controlShares",
+                                     "salyControlFactor", "objFunInner", "windLayer", "immigrantLogLik"))
     eval(e, environment())
 library(data.table)
 
-st <- terra::rast(nrows = 10, ncols = 10, xmin = 0, xmax = 5000, ymin = 0, ymax = 5000, crs = "EPSG:3400")
-set.seed(1)
-## Kevan's cells: 1 to 50, records of 2008 and 2009; bigger cells controlled more often
-k <- CJ(cellID = 1:50, year = 2008:2009)
-k[, infestations := rpois(.N, 8)]
-k[, controlled := ifelse(runif(.N) < plogis(infestations - 8 + (year == 2009)), round(infestations * 0.8), 0)]
-k[cellID == 1, `:=`(infestations = 10, controlled = 4)]
-k[cellID == 2, `:=`(infestations = 0, controlled = 0)]
-pts <- function(k) sf::st_as_sf(cbind(k, terra::xyFromCell(st, k$cellID)), coords = c("x", "y"), crs = "EPSG:3400")
-dt <- CJ(layerName = c("X2008", "X2009", "X2010"), pixel = c(1:3, 51:100))
-dt[, ATKTREES := rep_len(1:20, .N)]
-out <- suppressMessages(controlFromKevan(dt, st, pts(k)))
+k <- data.table(year = rep(2008:2010, each = 2), infestations = c(10, 10, 40, 60, 50, 150),
+                controlled = c(10, 0, 0, 25, 100, 30)) # 2010, cell 1: more controlled than attacked, counted as 50
+ctl <- kevanControlByYear(k)
 
-test_that("his cells get his controlled share of the cell", {
-  expect_equal(out[pixel == 1 & layerName != "X2010", CONTROLLED / ATKTREES], c(0.4, 0.4))
-  expect_equal(out[pixel == 2, CONTROLLED], c(0, 0, 0)) # he recorded no attack there
+test_that("each layer's share left is 1 - Kevan's share of that year; 1 without a record", {
+  left <- suppressMessages(uncontrolledFromKevan(ctl, paste0("X", 2007:2010)))
+  expect_equal(left, c(X2007 = 1, X2008 = 0.5, X2009 = 0.75, X2010 = 0.6))
+  expect_error(uncontrolledFromKevan(ctl, "X1999"), "no control records")
 })
 
-test_that("the other cells together get his share of that year, larger cells more", {
-  for (yr in 2008:2009) {
-    share <- k[year == yr, sum(controlled) / sum(infestations)]
-    o <- out[pixel > 50 & layerName == paste0("X", yr)]
-    expect_equal(o[, sum(CONTROLLED) / sum(ATKTREES)], share, tolerance = 1e-4)
-    expect_gt(o[ATKTREES > 10, mean(CONTROLLED / ATKTREES)], o[ATKTREES <= 10, mean(CONTROLLED / ATKTREES)])
-  }
-  expect_true(all(out$CONTROLLED >= 0 & out$CONTROLLED <= out$ATKTREES))
+test_that("forecast years use the scenario's share", {
+  f <- function(s) unname(scenarioUncontrolled(s, ctl, 2008, 2009, 2010:2011))
+  expect_equal(f("none"), c(1, 1))
+  expect_equal(f("treatLearnedLastShare"), c(0.75, 0.75))
+  expect_equal(f("treatLearned"), rep(1 - 35 / 120, 2))
+  expect_equal(f("actualShare"), c(0.6, 1))
+  expect_error(f("treatLargest"), "not available")
 })
 
-test_that("a year uses that year's records only, and a year without records has no control", {
-  k2 <- copy(k)[year == 2009, controlled := 0]
-  out2 <- suppressMessages(controlFromKevan(dt, st, pts(k2)))
-  expect_equal(out2[layerName == "X2008"], out[layerName == "X2008"])
-  expect_true(all(out2[layerName == "X2009", CONTROLLED] == 0))
-  expect_true(all(out[layerName == "X2010", CONTROLLED] == 0))
-  expect_false("CONTROLLED" %in% names(dt)) # the input is not changed
+test_that("SALY + control from the trees left: x growth of all attacks per tree left x the share left", {
+  left <- c(100, 90, 120); u <- c(0.5, 0.75, 0.6)
+  a <- data.table(year = 2008:2010, sumInfestations = left / u)[, sumControlled := sumInfestations * (1 - u)]
+  expect_equal(salyControlFactor(a, 2008, 2010, 2), (0.6 * median(c(120 / 100, 200 / 90)))^2)
+})
+
+test_that("objFunInner's expected attacks, immigrants included, are multiplied by the target year's share left", {
+  r <- terra::rast(nrows = 1, ncols = 3, xmin = 0, xmax = 1500, ymin = 0, ymax = 500, crs = "EPSG:3400", vals = 1)
+  names(r) <- "X2009"
+  dt <- data.table(layerName = c("X2008", "X2009"), pixel = 1L, ATKTREES = c(4, 3), greenTreesYr_t = c(8, 0))
+  run <- function(mode, u = NULL, imm = 1) objFunInner(
+    quotedSpread = quote(data.frame(val = c(4, 3, 1))), t0 = "X2008", tEnd = "X2009", tFlight = "X2009",
+    rasterTemplate = r, massAttacksDT = dt, p = c(imm, 0), toCells = 1:3, windDirStack = r, windSpeedStack = r,
+    omitPastPines = FALSE, mode = mode, likelihoodCells = "allPine",
+    pIdx = c(list(immigrants = 1, immigrantDecay = 2), if (!is.null(u)) list(uncontrolled = u)))
+  u <- c(X2008 = 0.1, X2009 = 0.6)
+  expect_equal(run("predict", u), 0.6 * run("predict"))
+  expect_equal(run("fit", u), -round(sum(dnbinom(c(3, 0, 0), mu = 0.6 * (c(4, 3, 1) + 3), size = 0.2, log = TRUE)), 3))
 })

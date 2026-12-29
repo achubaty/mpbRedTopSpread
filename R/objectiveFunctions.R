@@ -185,6 +185,8 @@ objFunInner <- function(
   }
 
   expectedNum <- out$val # * 1125 * prod(res(massAttackRasStart))/1e4
+  ## controlOffKevan: the attacks in the data are those left by control, immigrants' included
+  left <- if (is.null(pIdx$uncontrolled)) 1 else pIdx$uncontrolled[[paste0("X", sub("^X", "", tEnd))]]
   if (!is.null(pIdx$immigrants)) {
     ## immigrants from outside the study area, on top of the dispersers from inside it: 10^p - 1 trees,
     ##   spread over the scored cells, declining exponentially eastward from the study area's west edge
@@ -195,7 +197,7 @@ objFunInner <- function(
     byYear <- !is.null(pIdx$immigrantSd)
     immShare <- w / sum(w)
     if (byYear && identical(mode, "fit")) {
-      hl <- if (is.null(hostLeft)) 1 else hostLeft[toCells]
+      hl <- left * (if (is.null(hostLeft)) 1 else hostLeft[toCells])
       args <- list(round(ATKTREESNextYear), expectedNum * hl, immShare * hl,
                    if (is.null(pIdx$nbSize)) 0.2 else 10^p[[pIdx$nbSize]],
                    p[[pIdx$immigrants]], p[[pIdx$immigrantSd]])
@@ -206,6 +208,7 @@ objFunInner <- function(
   }
   ## hostDepletion = "fitFraction": a cell's attacks scale with the share of its susceptible pine still standing
   if (!is.null(hostLeft)) expectedNum <- expectedNum * hostLeft[toCells]
+  expectedNum <- expectedNum * left
 
   # Rescale -- we are interested in the distribution, not the absolute values -- maybe?: TODO
   ## "allPine": the post-growth dispersers are distributed by each cell's share, and no more (no multiplier)

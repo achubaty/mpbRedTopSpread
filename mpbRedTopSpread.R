@@ -222,11 +222,11 @@ defineModule(sim, list(
                           "defaults are near the mean and SD of Kevan's data (cold_tolerance: % of larvae surviving",
                           "the winter, mean 29, SD 21; smi: mean 87, SD 12).")),
     defineParameter("controlOffKevan", "character", "none", NA, NA,
-                    paste("Off Kevan's data (useKevan = FALSE) the attack data have no control records. 'none': no control",
-                          "in the fit. 'kevanYear': his records stand in, each year from that year's records only. In his",
-                          "cells, his controlled share of the cell; elsewhere, his controlled share of all attacks that",
-                          "year, spread over the cells as 'treatLearned' does. Controlled trees produce no beetles, in the",
-                          "fit and in the forecast start year.")),
+                    paste("Off Kevan's data (useKevan = FALSE) the attacks are the aerial survey's red trees: those left by",
+                          "control, since the crews cut trees before they turn red. They all produce beetles. 'none': control",
+                          "is ignored. 'kevanYear': Kevan's controlled share of each year stands in for the area's own; each",
+                          "year's expected attacks, in the fit and the forecast, are multiplied by 1 - that year's share.",
+                          "Forecast years use the share of the suppression scenario. Needs likelihoodCells = 'allPine'.")),
     defineParameter("surveyDetection", "character", "none", NA, NA,
                     paste("Off Kevan's data (useKevan FALSE): 'kevanYear' divides each year's survey layer by the",
                           "share of Kevan's trees the survey records in his cells that year (his ground counts",
@@ -614,6 +614,7 @@ dispersalFit <- function(sim) {
                               params <- P(sim)[setdiff(names(P(sim)), c("coresListForFitting", "coresForPrediction",
                                                                         "windowsToFit", "omitTransitions", "nForecastSims"))]
                               params$type <- "fit"
+                              params$uncontrolledShare <- mod$uncontrolledShare # controlOffKevan; else NULL
                               for (i in 1:2) {
                                 df <- dispersalFitIndiv(quotedSpread = quotedSpread,
                                                         propPineRas = sim$propPineRas, studyArea = sim$studyArea,
@@ -923,7 +924,8 @@ Init <- function(sim) {
       pmin(ifelse(is.na(v), 0, v), ATKTREES)
     }, by = "layerName"]
   if (isFALSE(Par$useKevan) && identical(P(sim)$controlOffKevan, "kevanYear"))
-    sim$massAttacksDT <- controlFromKevan(sim$massAttacksDT, sim$massAttacksStack, sim$pointsA)
+    mod$uncontrolledShare <- uncontrolledFromKevan(
+      kevanControlByYear(as.data.table(sf::st_drop_geometry(sf::st_as_sf(sim$pointsA)))), names(sim$massAttacksStack))
 
   if (P(sim)$growthNeighbourhood > 1)
     sim$massAttacksDT <- neighbourhoodDispersers(sim$massAttacksDT, sim$massAttacksStack[[1]], P(sim)$growthNeighbourhood)
@@ -1127,12 +1129,13 @@ Validate <- function(sim) {
   ## the sum of their controlled share. areaRatio converts his treated cells to this run's cells per study area
   ## (his grid is 500 m, 0.25 km2 a cell); 1 on his own data.
   k <- as.data.table(sf::st_drop_geometry(sf::st_as_sf(sim$pointsA)))
-  kevanControl <- k[, .(treatedCells = sum(controlled > 0, na.rm = TRUE),
-                        sumProp = sum(pmin(controlled / infestations, 1)[controlled > 0], na.rm = TRUE),
-                        sumControlled = sum(pmin(controlled, infestations), na.rm = TRUE),
-                        sumInfestations = sum(infestations, na.rm = TRUE)), by = year]
+  kevanControl <- kevanControlByYear(k)
   ## per cell and year, for "treatLearned": attacks, controlled and the cell's attacks the year before
-  kevanCells <- kevanControlCells(k)
+  kevanCells <- k[, .(cellID, year, inf = fifelse(is.na(infestations), 0, infestations),
+                      ctl = fifelse(is.na(controlled), 0, controlled))]
+  setkeyv(kevanCells, c("cellID", "year"))
+  kevanCells[, prevInf := shift(inf, fill = 0), by = cellID]
+  kevanCells <- kevanCells[inf > 0]
   areaRatio <- if (isFALSE(Par$useKevan)) {
     studyKm2 <- sum(!is.na(terra::values(sim$rasterToMatch, mat = FALSE))) * prod(terra::res(sim$rasterToMatch)) / 1e6
     cellKm2 <- prod(terra::res(sim$massAttacksStack)) / 1e6
@@ -1173,6 +1176,7 @@ Validate <- function(sim) {
                             currentModule = currentModule(sim), objFunInner = objFunInner,
                             growthCovDT = mod$growthCovDT, suppression = suppression,
                             kevanControl = kevanControl, areaRatio = areaRatio,
+                            controlOffKevan = !is.null(mod$uncontrolledShare),
                             kevanCells = kevanCells,
                             perKevanCell = 0.25 / (prod(terra::res(sim$massAttacksStack)) / 1e6),
                           hostDepletionOn = Par$forecastHostDepletion,
@@ -1337,9 +1341,10 @@ Validate <- function(sim) {
                  pixel = px, CCM = v[px])
     }))
     nbrScores$whole <- wholeAreaScores(forKNbr, windows, sim$massAttacksStack, sim$rasterToMatch, Par$scoreTopN)
-    if ("CONTROLLED" %in% names(sim$massAttacksDT)) { # controlOffKevan: this area's own yearly totals
-      areaControl <- sim$massAttacksDT[, .(sumInfestations = sum(ATKTREES), sumControlled = sum(CONTROLLED)),
-                                       by = .(year = as.integer(sub("X", "", layerName)))]
+    if (!is.null(mod$uncontrolledShare)) { # controlOffKevan: the survey's trees are those left; all attacks = left / share left
+      areaControl <- sim$massAttacksDT[, .(left = sum(ATKTREES)), by = layerName][
+        , .(year = as.integer(sub("X", "", layerName)), sumInfestations = left / mod$uncontrolledShare[layerName])][
+          , sumControlled := sumInfestations * (1 - mod$uncontrolledShare[paste0("X", year)])]
       forKCtl <- copy(forKNbr)[, CCM := CCM * salyControlFactor(areaControl, StartTrainingYear[1], EndTrainingYear[1],
                                                                 PredictedYear[1] - EndTrainingYear[1]),
                                by = c("StartTrainingYear", "EndTrainingYear", "PredictedYear")][!is.na(CCM)]
@@ -2857,7 +2862,7 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
                          growthNeighbourhood = 1L, immigrationOn = TRUE, forecastRounding = FALSE,
                          forecastExpectedGrowth = FALSE,
                          forecastWind = "observed", kevanCells = NULL, perKevanCell = 1,
-                         growthCovariateForecast = "observed",
+                         growthCovariateForecast = "observed", controlOffKevan = FALSE,
                          simSeed = NULL) { # a number: one simulation, not the expected attacks (nForecastSims)
   DEout <- readRDS(file)
   maDTOrig <- copy(massAttacksDT)
@@ -2932,13 +2937,19 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
   ## cells with the most attacks have propTreat of their attacks controlled, both from Kevan's records in this
   ## window's own years (mean treated cells per year x areaRatio; mean controlled share in a treated cell).
   ## The forecast start keeps its observed control (Kevan's area); without records it is treated the same way.
+  if (controlOffKevan) { # the forecast attacks are those left by control; the start year's already are
+    pIdx$uncontrolled <- scenarioUncontrolled(suppression, kevanControl, StartTrainingYear, EndTrainingYear, predictYears)
+    message("Simulated suppression: share of each forecast year's attacks left uncontrolled: ",
+            paste(round(pIdx$uncontrolled, 2), collapse = ", "))
+  }
+  ctlRule <- if (controlOffKevan) "none" else suppression
   nTreat <- 0
   propTreat <- 0
   shareTreat <- NULL
   shareByYear <- NULL
-  if (identical(suppression, "noControl") && "CONTROLLED" %in% names(maDT))
+  if (identical(ctlRule, "noControl") && "CONTROLLED" %in% names(maDT))
     set(maDT, NULL, "CONTROLLED", 0)
-  if (identical(suppression, "actualShare")) {
+  if (identical(ctlRule, "actualShare")) {
     shareByYear <- kevanControl[, .(year, share = sumControlled / pmax(sumInfestations, 1),
                                     prop = sumProp / pmax(treatedCells, 1))]
     message("Simulated suppression: each year's own controlled share of attacks (Kevan's records)")
@@ -2947,8 +2958,8 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
       if (NROW(sy)) maDT <- treatShare(maDT, sy$share, sy$prop)
     }
   }
-  if (suppression %in% c("treatShare", "treatLastShare")) {
-    ctlStart <- if (identical(suppression, "treatLastShare")) EndTrainingYear else StartTrainingYear
+  if (ctlRule %in% c("treatShare", "treatLastShare")) {
+    ctlStart <- if (identical(ctlRule, "treatLastShare")) EndTrainingYear else StartTrainingYear
     ctlShares <- controlShares(kevanControl, ctlStart, EndTrainingYear)
     propTreat <- ctlShares$propTreat
     shareTreat <- ctlShares$shareTreat
@@ -2959,11 +2970,11 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
       maDT <- treatShare(maDT, shareTreat, propTreat)
   }
   ctlModel <- NULL
-  if (suppression %in% c("treatLearned", "treatLearnedLastShare")) {
+  if (ctlRule %in% c("treatLearned", "treatLearnedLastShare")) {
     tr <- kevanCells[year >= StartTrainingYear & year <= EndTrainingYear]
     ctlModel <- learnControl(tr)
     propTreat <- ctlModel$propTreat
-    if (identical(suppression, "treatLearnedLastShare")) {
+    if (identical(ctlRule, "treatLearnedLastShare")) {
       ctlModel$shareTreat <- controlShares(kevanControl, EndTrainingYear, EndTrainingYear)$shareTreat
       message("  scaled so that ", round(ctlModel$shareTreat, 2), " of all attacks are controlled (his share in ",
               EndTrainingYear, ")")
@@ -2977,7 +2988,7 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
       maDT <- treatLearned(maDT, prevStart, ctlModel, perKevanCell)
     }
   }
-  if (identical(suppression, "treatLargest")) {
+  if (identical(ctlRule, "treatLargest")) {
     kc <- kevanControl[year >= StartTrainingYear & year <= EndTrainingYear]
     nTreat <- round(mean(kc$treatedCells) * areaRatio)
     propTreat <- sum(kc$sumProp) / max(sum(kc$treatedCells), 1)
@@ -3323,49 +3334,34 @@ standardizeGrowthCovariates <- function(cd, covs, scaling) {
   cd[, layerName := paste0("X", year - 1L)][, year := NULL][]
 }
 
-## Kevan's records (`k`: pointsA as a data.table) per attacked cell and year: attacks, controlled, and the cell's attacks
-## the year before
-kevanControlCells <- function(k) {
-  out <- k[, .(cellID, year, inf = fifelse(is.na(infestations), 0, infestations),
-               ctl = fifelse(is.na(controlled), 0, controlled))]
-  setkeyv(out, c("cellID", "year"))
-  out[, prevInf := shift(inf, fill = 0), by = cellID]
-  out[inf > 0]
+## Kevan's control records (`k`: pointsA as a data.table) by year
+kevanControlByYear <- function(k) {
+  k[, .(treatedCells = sum(controlled > 0, na.rm = TRUE),
+        sumProp = sum(pmin(controlled / infestations, 1)[controlled > 0], na.rm = TRUE),
+        sumControlled = sum(pmin(controlled, infestations), na.rm = TRUE),
+        sumInfestations = sum(infestations, na.rm = TRUE)), by = year]
 }
 
-## controlOffKevan = "kevanYear": column CONTROLLED of massAttacksDT, layer by layer from Kevan's records of that year
-## only. His cells: his controlled share of the cell x the cell's attacks (0 where he recorded no attack). Other cells:
-## treatLearned, scaled to his controlled share of all attacks that year. Years without his records: no control.
-controlFromKevan <- function(massAttacksDT, stack, pointsA) {
-  pts <- sf::st_as_sf(pointsA)
-  k <- as.data.table(sf::st_drop_geometry(pts))
-  k[, pixel := terra::cellFromXY(stack, sf::st_coordinates(sf::st_transform(pts, terra::crs(stack))))]
-  if (all(is.na(k$pixel))) stop("controlOffKevan = 'kevanYear': none of Kevan's cells is in the study area")
-  own <- k[!is.na(pixel), .(inf = sum(infestations, na.rm = TRUE), ctl = sum(controlled, na.rm = TRUE)),
-           by = .(pixel, year)][, share := fifelse(inf > 0, pmin(ctl / inf, 1), 0)]
-  recs <- kevanControlCells(k)
-  perKevanCell <- 0.25 / (prod(terra::res(stack)) / 1e6)
-  out <- copy(massAttacksDT)[, CONTROLLED := 0]
-  used <- character()
-  for (yr in as.integer(sub("^X", "", unique(out$layerName)))) {
-    recsYr <- recs[year == yr]
-    if (!NROW(recsYr)) next
-    ownYr <- own[year == yr]
-    i <- which(out$layerName == paste0("X", yr))
-    his <- match(out$pixel[i], ownYr$pixel)
-    set(out, i[!is.na(his)], "CONTROLLED", (ownYr$share[his] * out$ATKTREES[i])[!is.na(his)])
-    ctlModel <- learnControl(recsYr)
-    ctlModel$shareTreat <- sum(pmin(recsYr$ctl, recsYr$inf)) / sum(recsYr$inf)
-    other <- i[is.na(his)]
-    if (length(other))
-      set(out, other, "CONTROLLED",
-          treatLearned(out[other, .(pixel, ATKTREES)], out[layerName == paste0("X", yr - 1L), .(pixel, ATKTREES)],
-                       ctlModel, perKevanCell)$CONTROLLED)
-    used <- c(used, paste(yr, round(ctlModel$shareTreat, 2)))
-  }
-  message("controlOffKevan: Kevan's controlled share of attacks, by year: ", paste(used, collapse = ", "),
-          "; no control in other years")
-  out
+## controlOffKevan = "kevanYear": 1 - Kevan's controlled share of all attacks, for each attack layer X<year>; 1 in years
+## without his records
+uncontrolledFromKevan <- function(kevanControl, layers) {
+  yrs <- as.integer(sub("^X", "", layers))
+  share <- kevanControl[match(yrs, year), sumControlled / sumInfestations]
+  if (all(is.na(share))) stop("controlOffKevan = 'kevanYear': no control records in the attack data's years")
+  message("controlOffKevan: Kevan's controlled share of attacks, by year: ",
+          paste(yrs, round(share, 2), collapse = ", "), " (NA: no record, taken as 0)")
+  setNames(1 - fifelse(is.na(share), 0, share), layers)
+}
+
+## controlOffKevan: the share of attacks left by control in each forecast year (named X<year>), under a scenario
+scenarioUncontrolled <- function(suppression, kevanControl, start, end, predictYears) {
+  share <- switch(suppression,
+                  none = , noControl = 0,
+                  treatLastShare = , treatLearnedLastShare = controlShares(kevanControl, end, end)$shareTreat,
+                  treatShare = , treatLearned = controlShares(kevanControl, start, end)$shareTreat,
+                  actualShare = vapply(predictYears, function(y) controlShares(kevanControl, y, y)$shareTreat, numeric(1)),
+                  stop("suppressionScenarios '", suppression, "' is not available with controlOffKevan"))
+  setNames(1 - rep_len(share, length(predictYears)), paste0("X", predictYears))
 }
 
 ## surveyDetection = "kevanYear": each green-attack layer X<year> divided by the survey's share of Kevan's trees
@@ -3438,6 +3434,11 @@ paramIndex <- function(dispersalKernel, params) {
   if (identical(params$hostDepletion, "fitFraction")) out$hostFraction <- TRUE
   ## not a parameter: grow()'s cap, carried with the indices to the fit's and the forecast's grow() calls
   if (is.finite(params$maxGrowthRate %||% Inf)) out$maxGrowthRate <- params$maxGrowthRate
+  ## not a parameter: by year, the share of new attacks left by control (controlOffKevan), for objFunInner()
+  if (!is.null(params$uncontrolledShare)) {
+    if (!identical(params$likelihoodCells, "allPine")) stop("controlOffKevan needs likelihoodCells = 'allPine'")
+    out$uncontrolled <- params$uncontrolledShare
+  }
   ## not a parameter either: the kernel's spread reads it (argsSetup())
   if (isTRUE(params$booneClimateInput %in% c("mortality", "none"))) out$booneClimateInput <- params$booneClimateInput
   ## not counted in nKernelAndExtra: the Boone parameters are appended after it (dispersalFitIndiv)
