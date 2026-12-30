@@ -182,6 +182,11 @@ defineModule(sim, list(
                           "before 2026-12-23, which grew the expected attacks themselves, so a cell expected at a",
                           "fraction of a tree fell into the Allee effect and the outbreak's edge died out (Jensen).",
                           "Outputs end in _meanGrowth.")),
+    defineParameter("forecastTypicalGrowth", "logical", FALSE, NA, NA,
+                    paste("validate: TRUE multiplies every forecast year's growth by one factor per window: the median, over",
+                          "the window's own years, of the observed total / the total the fit predicts for that year from the",
+                          "attacks before it, with no immigrants (typicalGrowth()). The fit's likelihood is by cell and barely",
+                          "holds the yearly totals. maxGrowthRate still caps the growth. Outputs end in _typicalGrowth.")),
     defineParameter("forecastRounding", "logical", FALSE, NA, NA,
                     paste("validate: FALSE (default) forecasts the expected attacks, as the fit's likelihood uses them,",
                           "and grows every cell with any. TRUE: the forecasts before 2026-12-23, each year's expected",
@@ -1200,6 +1205,7 @@ Validate <- function(sim) {
                           growthNeighbourhood = Par$growthNeighbourhood,
                           forecastRounding = Par$forecastRounding,
                           forecastExpectedGrowth = Par$forecastExpectedGrowth,
+                          forecastTypicalGrowth = Par$forecastTypicalGrowth,
                           forecastWind = Par$forecastWind,
                           growthCovariateForecast = Par$growthCovariateForecast) |>
                  Cache(omitArgs = c("quotedSpread", "propPineRas", "massAttacksDT", "massAttacksStack",
@@ -1295,7 +1301,8 @@ Validate <- function(sim) {
                       if (isTRUE(Par$forecastHostDepletion) && identical(Par$hostDepletion, "fixed")) "_hostRuns",
                       if (isFALSE(Par$forecastImmigration)) "_noImmigration",
                       if (isTRUE(Par$forecastRounding)) "_rounded",
-                      if (isFALSE(Par$forecastExpectedGrowth)) "_meanGrowth")
+                      if (isFALSE(Par$forecastExpectedGrowth)) "_meanGrowth",
+                      if (isTRUE(Par$forecastTypicalGrowth)) "_typicalGrowth")
   if (!setequal(Par$suppressionScenarios, c("none", "treatLargest", "treatShare", "treatLearned")))
     outSuffix <- paste0(outSuffix, "_", paste(Par$suppressionScenarios, collapse = "_"))
   ## every forecast year (the forecasts below keep horizons 1, 2, 5 and 10 only), with the observed total
@@ -2356,6 +2363,11 @@ grow <- function(massAttacksDT, dataset, HaPerPixel, growthData, p = NULL, pIdx 
   ## typical year alone let fits put every cell at the cap and hold it down with the years' growth, all below 1
   if (!is.null(pIdx$maxGrowthRate) && (is.null(pIdx$growthSd) || !is.null(pIdx$yearGrowth)))
     massAttacksDT[has, greenTreesYr_t := pmin(greenTreesYr_t, pIdx$maxGrowthRate * dispersers[has])]
+  ## forecastTypicalGrowth: times the window's factor. After the cap (a lower factor before it would do nothing in the
+  ## cells far above the cap), and capped again
+  if (!is.null(pIdx$typicalGrowth))
+    massAttacksDT[has, greenTreesYr_t := pmin(greenTreesYr_t * pIdx$typicalGrowth,
+                                              (pIdx$maxGrowthRate %||% Inf) * dispersers[has])]
 
   return(massAttacksDT)
 }
@@ -2876,7 +2888,7 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
                          outputPath, currentModule, objFunInner, growthCovDT = NULL,
                          suppression = "none", kevanControl = NULL, areaRatio = 1, hostDepletionOn = TRUE,
                          growthNeighbourhood = 1L, immigrationOn = TRUE, forecastRounding = FALSE,
-                         forecastExpectedGrowth = FALSE,
+                         forecastExpectedGrowth = FALSE, forecastTypicalGrowth = FALSE,
                          forecastWind = "observed", kevanCells = NULL, perKevanCell = 1,
                          growthCovariateForecast = "observed", controlOffKevan = FALSE,
                          controlUniform = FALSE,
@@ -2918,6 +2930,19 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
       growthDraws <- exp(drawYears(length(predictYears), 0, p[[pIdx$growthSd]], length(fitYearsTrunc)))
   }
   # fitYearsNam <- paste0("X", fitYears)
+
+  if (isTRUE(forecastTypicalGrowth)) { # before any pine is removed: the fit's own pine map, as in the fit
+    pIdx$typicalGrowth <- typicalGrowth(paste0("X", fitYears), massAttacksDT = maDTOrig, p = p, pIdx = pIdx,
+                                        growDataset = growDataset, growthData = growthData, HaPerPixel = HaPerPixel,
+                                        massAttacksStack = massAttacksStack, propPineRas = propPineRas,
+                                        thresholdPineProportion = thresholdPineProportion,
+                                        windDirStack = windDirStack, windSpeedStack = windSpeedStack,
+                                        quotedSpread = quotedSpread, dispersalKernel = dispersalKernel,
+                                        maxDistance = maxDistance, likelihoodCells = likelihoodCells,
+                                        colNameForPrediction = colNameForPrediction,
+                                        growthNeighbourhood = growthNeighbourhood, objFunInner = objFunInner)
+    message("Forecast growth multiplied by ", signif(pIdx$typicalGrowth, 3), " (forecastTypicalGrowth)")
+  }
 
   # Lower the propPineRas based on the year(s) prior to the endLabel (also endTrainingYear)
   allNams <- unique(maDTOrig$layerName)
@@ -3169,6 +3194,37 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
 }
 
 
+
+## forecastTypicalGrowth: the factor that makes a window's typical (median) year right: over its transitions, the median of
+## observed total / predicted total, each year predicted from the observed attacks (and control) the year before. `p` has no
+## immigrants (as the forecasts it corrects) and natural-scale p[1]. years: the window's layer names. A year with no
+## observed attacks, or none predicted, has no ratio; 1 if no year has one.
+typicalGrowth <- function(years, massAttacksDT, p, pIdx, growDataset, growthData, HaPerPixel, massAttacksStack,
+                          propPineRas, thresholdPineProportion, windDirStack, windSpeedStack, quotedSpread,
+                          dispersalKernel, maxDistance, likelihoodCells, colNameForPrediction, growthNeighbourhood,
+                          objFunInner) {
+  if (!is.null(pIdx$immigrants)) p[[pIdx$immigrants]] <- if (is.null(pIdx$immigrantSd)) 0 else -Inf
+  ratio <- vapply(seq_along(years)[-1], function(i) {
+    dt <- massAttacksDT[layerName == years[i - 1]]
+    obs <- sum(massAttacksDT[layerName == years[i]][[colNameForPrediction]])
+    if (NROW(dt) == 0 || obs == 0) return(NA_real_)
+    set(dt, NULL, "greenTreesYr_t", NULL)
+    if (growthNeighbourhood > 1) dt <- neighbourhoodDispersers(dt, massAttacksStack[[1]], growthNeighbourhood)
+    dt <- growPredict(dt, NULL, colNameForPrediction, growDataset, growthData, HaPerPixel, p = p, pIdx = pIdx)
+    pine <- if (terra::nlyr(propPineRas) == 1) propPineRas else propPineRas[[years[i - 1]]]
+    template <- terra::rast(massAttacksStack[[1]])
+    out <- objFunInner(quotedSpread, toCells = cellsThatCanBeAttacked(template, dt$pixel, pine, thresholdPineProportion),
+                       t0 = years[i - 1], tEnd = years[i], tFlight = years[i], # trees attacked in t0 fly in tEnd
+                       rasterTemplate = terra::setValues(template, NA), massAttacksDT = dt,
+                       windDirStack = windDirStack, windSpeedStack = windSpeedStack, propPineRas = pine, p = p,
+                       dispersalKernel = dispersalKernel, maxDistance = maxDistance, omitPastPines = FALSE,
+                       mode = "predict", likelihoodCells = likelihoodCells, pIdx = pIdx)
+    obs / sum(out)
+  }, numeric(1))
+  message("  observed / predicted total, by year: ", paste(years[-1], signif(ratio, 3), collapse = ", "))
+  ratio <- ratio[is.finite(ratio)]
+  if (length(ratio)) exp(stats::median(log(ratio))) else 1
+}
 
 ## nForecastSims simulations of a window's forecast: the total attacked trees by simulation and forecast year.
 ## `...`: predictInner()'s other arguments. Each window has its own seeds, so the chance error of its draws is not shared
