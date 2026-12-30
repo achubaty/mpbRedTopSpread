@@ -1180,7 +1180,8 @@ Validate <- function(sim) {
                             massAttacksDT = sim$massAttacksDT, massAttacksStack = sim$massAttacksStack,
                             quotedSpread = quotedSpread, # windStacksDig = windStacksDig,
                             hostPerHa = hostPerHa,
-                            pIdx = paramIndex(Par$dispersalKernel, Par),
+                            pIdx = paramIndex(Par$dispersalKernel, # uncontrolledShare: controlOffKevan; else NULL
+                                              c(as.list(Par), list(uncontrolledShare = mod$uncontrolledShare))),
                             windDirStack = sim$windDirStack, windSpeedStack = sim$windSpeedStack,
                             propPineRas = sim$propPineRas, climateSuitabilityMaps = sim$climateSuitabilityMaps,
                             thresholdAttackTreesMinDetectable = sim$thresholdAttackTreesMinDetectable,
@@ -2932,6 +2933,7 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
   # fitYearsNam <- paste0("X", fitYears)
 
   if (isTRUE(forecastTypicalGrowth)) { # before any pine is removed: the fit's own pine map, as in the fit
+    if (controlOffKevan && is.null(pIdx$uncontrolled)) stop("forecastTypicalGrowth needs the fit years' uncontrolled shares")
     pIdx$typicalGrowth <- typicalGrowth(paste0("X", fitYears), massAttacksDT = maDTOrig, p = p, pIdx = pIdx,
                                         growDataset = growDataset, growthData = growthData, HaPerPixel = HaPerPixel,
                                         massAttacksStack = massAttacksStack, propPineRas = propPineRas,
