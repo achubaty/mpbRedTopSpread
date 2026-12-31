@@ -7,7 +7,7 @@ objFun <- function(p, propPineRas,
                    dispersalKernel,
                    maxDistance, windDirStack, windSpeedStack,
                    likelihoodCells, toCellsForFit, HaPerPixel, growDataset, growthData, objFunInner,
-                   hostCumDT, pIdx, hostHaPerPixel, mode = "fit") {
+                   hostCumDT, pIdx, hostHaPerPixel, seqData, mode = "fit") {
 
   # DEoptim, when used across a network, inefficiently moves large objects every time
   #   it calls makes an objFun call. Better to move the objects to each node's disk,
@@ -46,6 +46,8 @@ objFun <- function(p, propPineRas,
     pIdx <- get0("pIdx", envir = .GlobalEnv)
   if (missing(hostHaPerPixel))
     hostHaPerPixel <- get0("hostHaPerPixel", envir = .GlobalEnv)
+  if (missing(seqData))
+    seqData <- get0("seqData", envir = .GlobalEnv)
 
   p[1] <- 10^p[1] # DEoptim searches log10(mean distance); see dispersalFitIndiv
   allYears <- names(massAttacksStack)
@@ -58,6 +60,18 @@ objFun <- function(p, propPineRas,
     tFlight = names(windDirStack))
   if (!is.null(toCellsForFit)) # likelihoodCells = "allPine": each year's cells, computed once by the caller
     years$toCells <- unname(toCellsForFit[years$tEnd])
+
+  if (!is.null(pIdx$fitHorizon)) { # whole sequences of years, not one transition at a time
+    out <- sequencePredict(p, years = years, massAttacksDT = massAttacksDT, rasterTemplate = terra::rast(massAttacksStack[[1]]),
+                           seqData = seqData, pIdx = pIdx, growDataset = growDataset, growthData = growthData,
+                           HaPerPixel = HaPerPixel, objFunInner = objFunInner, quotedSpread = quotedSpread,
+                           propPineRas = propPineRas, windDirStack = windDirStack, windSpeedStack = windSpeedStack,
+                           dispersalKernel = dispersalKernel, maxDistance = maxDistance, likelihoodCells = likelihoodCells,
+                           omitPastPines = omitPastPines)
+    if (identical(mode, "predict")) return(out)
+    size <- if (is.null(pIdx$nbSize)) 0.2 else 10^p[[pIdx$nbSize]]
+    return(-round(sum(out[, .(ll = sequenceLogLik(obs, pred, size)), by = c("start", "tEnd")]$ll), 3))
+  }
 
   # sampleSizes <- massAttacksDT[, .N, by = "layerName"]
   # keepLayers <- sampleSizes$layerName[sampleSizes$N > 1]
@@ -314,4 +328,52 @@ windLayer <- function(stack, tFlight) {
   nam <- grep(tFlight, names(stack), value = TRUE)
   if (length(nam) != 1) stop("windLayer: ", length(nam), " wind layers match flight year ", tFlight)
   stack[[nam]]
+}
+
+## fitHorizon: the window's sequences of fitHorizon years (all of its years, if it has fewer), one from each possible start.
+## Each begins at a year's observed attacks and runs on the model's own expected attacks, as a forecast does; nothing is
+## reset to the data on the way. seqData: cells, the scored cells; climate, each layer's CLIMATE by cell; control, each
+## year's share of attacks controlled and mean share in a treated cell (NULL: none in the data). Pine is not depleted, as in
+## the one-year fit. Returns start, step, tEnd, pixel, obs and pred.
+sequencePredict <- function(p, years, massAttacksDT, rasterTemplate, seqData, pIdx, growDataset, growthData, HaPerPixel,
+                            objFunInner, ...) {
+  len <- min(pIdx$fitHorizon, NROW(years))
+  size <- if (is.null(pIdx$nbSize)) 0.2 else 10^p[[pIdx$nbSize]]
+  cells <- seqData$cells
+  growFun <- function(d) grow(d, growDataset, HaPerPixel, growthData, p, pIdx)
+  out <- list()
+  for (s in seq_len(NROW(years) - len + 1)) {
+    dt <- data.table::copy(massAttacksDT[layerName == years$t0[s]])
+    for (step in seq_len(len)) {
+      i <- s + step - 1
+      ## the first year grows whole observed trees; after it, expected ones (forecastExpectedGrowth)
+      dt <- if (step == 1) growFun(dt) else nbExpectedGrowth(dt, size, growFun)
+      pred <- objFunInner(t0 = years$t0[i], tEnd = years$tEnd[i], tFlight = years$tFlight[i], toCells = cells,
+                          rasterTemplate = rasterTemplate, massAttacksDT = dt, p = p, pIdx = pIdx, mode = "predict", ...)
+      madt <- massAttacksDT[layerName == years$tEnd[i]]
+      obs <- madt$ATKTREES[match(cells, madt$pixel)]
+      out[[length(out) + 1]] <- data.table(start = years$t0[s], step = step, tEnd = years$tEnd[i], pixel = cells,
+                                           obs = fifelse(is.na(obs), 0, obs), pred = pred)
+      if (step == len) break
+      has <- which(pred > 0)
+      dt <- data.table(pixel = cells[has], CLIMATE = seqData$climate[[years$tEnd[i]]][cells[has]], ATKTREES = pred[has],
+                       layerName = years$tEnd[i])
+      if (!is.null(seqData$control)) {
+        ctl <- seqData$control[layerName == years$tEnd[i]]
+        if (NROW(ctl)) dt <- treatShare(dt, ctl$shareTreat, ctl$propTreat)
+      }
+    }
+  }
+  rbindlist(out)
+}
+
+## One predicted year's log likelihood, in two parts. Where the attacks are: negative binomial by cell, with the
+## predictions scaled to the observed total. How many: the log ratio of the totals, Laplace, so the sum over years is least
+## when the typical (median) error is, and one jump year does not pull every other year up. By cell alone, a small size
+## barely penalizes totals that are too high.
+sequenceLogLik <- function(obs, pred, size, totalScale = 0.1) {
+  tot <- sum(obs)
+  if (tot > 0 && sum(pred) == 0) return(-Inf)
+  cells <- if (tot > 0) sum(dnbinom(round(obs), mu = pred * tot / sum(pred), size = size, log = TRUE)) else 0
+  cells - abs(log1p(sum(pred)) - log1p(tot)) / totalScale - log(2 * totalScale)
 }

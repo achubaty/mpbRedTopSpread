@@ -182,6 +182,12 @@ defineModule(sim, list(
                           "before 2026-12-23, which grew the expected attacks themselves, so a cell expected at a",
                           "fraction of a tree fell into the Allee effect and the outbreak's edge died out (Jensen).",
                           "Outputs end in _meanGrowth.")),
+    defineParameter("fitHorizon", "integer", NA_integer_, NA, NA,
+                    paste("NA: the fit predicts each year from the observed attacks the year before. A number: the fit runs",
+                          "sequences of this many years (all of the window's, if it has fewer) from observed attacks on the",
+                          "model's own predictions, as the forecasts do, and scores every year of them, by cell and by the",
+                          "year's total (sequencePredict(), sequenceLogLik()). likelihoodCells = 'allPine' and a fitted",
+                          "growth only.")),
     defineParameter("forecastTypicalGrowth", "logical", FALSE, NA, NA,
                     paste("validate: TRUE multiplies every forecast year's growth by one factor per window: the median, over",
                           "the window's own years, of the observed total / the total the fit predicts for that year from the",
@@ -641,6 +647,8 @@ dispersalFit <- function(sim) {
                                                         params = params,
                                                         windDirStack = sim$windDirStack[[keepLayersClimate]],
                                                         windSpeedStack = sim$windSpeedStack[[keepLayersClimate]],
+                                                        climateSuitabilityMaps = if (!is.na(Par$fitHorizon))
+                                                          sim$climateSuitabilityMaps,
                                                         rasterToMatch = sim$rasterToMatch,
                                                         # bgSettlingProp = P(sim)$bgSettlingProp,
                                                         dispersalKernel = P(sim)$dispersalKernel,
@@ -652,10 +660,11 @@ dispersalFit <- function(sim) {
                                                         # currentTime = time(sim),
                                                         reqdPkgs = reqdPkgs(module = currentModule(sim),
                                                                             modulePath = modulePath(sim))[[currentModule(sim)]]
-                                ) |> Cache(.cacheExtra = list(keepLayers, dig, objFunInner, objFun), # objective changes refit
+                                ) |> Cache(.cacheExtra = c(list(keepLayers, dig, objFunInner, objFun), if (!is.na(Par$fitHorizon))
+                                             list(sequencePredict, sequenceLogLik)), # objective changes refit
                                            omitArgs = c("rasterToMatch", "propPinRas", "massAttacksDT", "hostCumDT",
                                                         "windDirStack", "windSpeedStack", "massAttacksStack",
-                                                        "massAttacksDT", "cores", "paths"))
+                                                        "massAttacksDT", "cores", "paths", "climateSuitabilityMaps"))
                                 stToEn <- paste0(start, "_", end)
                                 if (any(sapply(df, function(DE) DE$member$bestvalit) == 0)) {
                                 # if (stToEn %in% keeps) {
@@ -1767,7 +1776,8 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
                          params, #currentTime, bgSettlingProp,
                          type, reqdPkgs,
                          windDirStack, windSpeedStack, dispersalKernel, paths, figurePath,
-                         cores, .runName, growthData = NULL, hostCumDT = NULL, seedMembers = NULL) {
+                         cores, .runName, growthData = NULL, hostCumDT = NULL, seedMembers = NULL,
+                         climateSuitabilityMaps = NULL) { # fitHorizon only
 
   if (isTRUE(any(is.na(cores)))) cores <- NULL
   # Make sure propPineRas is indeed a proportion
@@ -1896,6 +1906,20 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
       union(massAttacksDT[layerName == lays[i]]$pixel,
             cellsThatCanBeAttacked(massAttacksStack[[1]], t0Pix, propPineRas, params$thresholdPineProportion))
     }), lays[-1])
+  }
+
+  seqData <- NULL
+  if (!is.null(pIdx$fitHorizon)) {
+    if (is.null(toCellsForFit) || is.null(HaPerPixel)) stop("fitHorizon needs likelihoodCells = 'allPine' and a fitted growth")
+    if (!is.null(pIdx$immigrantSd) || !is.null(pIdx$cov) || !is.null(hostCumDT) || isTRUE(params$growthNeighbourhood > 1))
+      stop("fitHorizon is not available with immigrationByYear, growthCovariates, a fitted hostDepletion or growthNeighbourhood")
+    seqData <- list(cells = sort(unique(unlist(toCellsForFit))),
+                    climate = lapply(setNames(lays, lays), function(l)
+                      terra::values(climateSuitabilityMaps[[overwinterLayerName(l)]], mat = FALSE)),
+                    control = if ("CONTROLLED" %in% names(massAttacksDT))
+                      massAttacksDT[, .(shareTreat = sum(CONTROLLED) / sum(ATKTREES),
+                                        propTreat = sum((CONTROLLED / ATKTREES)[CONTROLLED > 0]) / max(sum(CONTROLLED > 0), 1)),
+                                    by = "layerName"])
   }
 
   # p_sdDist <- p["p_sdDist"] # sqrt(variance(of the Weibull distribution)) --> contributes to shape and scale parameters
@@ -2099,7 +2123,7 @@ nestedMember <- function(src, target, lower, upper) {
 #' for attacked vs not attacked cells, Spearman correlation, and R2 of log1p(predicted) vs log1p(observed)
 #' (squared correlation, and 1 - SSE/SST, which also penalizes bias)
 fitMetrics <- function(predDT) {
-  predDT[, predObsMetrics(pred, obs), by = "tEnd"]
+  predDT[, predObsMetrics(pred, obs), by = c(intersect(c("start", "step"), names(predDT)), "tEnd")] # start, step: fitHorizon
 }
 
 predObsMetrics <- function(pred, obs) {
@@ -3518,6 +3542,8 @@ paramIndex <- function(dispersalKernel, params) {
     i <- i + length(covs)
   }
   out$nKernelAndExtra <- i
+  ## not a parameter: the length of the sequences the fit runs (objFun)
+  if (!is.na(params$fitHorizon %||% NA)) out$fitHorizon <- params$fitHorizon
   ## not a parameter: with hostDepletion "fitFraction", attacks scale with the susceptible pine left (objFunInner)
   if (identical(params$hostDepletion, "fitFraction")) out$hostFraction <- TRUE
   ## not a parameter: grow()'s cap, carried with the indices to the fit's and the forecast's grow() calls
