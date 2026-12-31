@@ -1915,7 +1915,10 @@ dispersalFitIndiv <- function(quotedSpread, propPineRas, studyArea, massAttacksD
       stop("fitHorizon is not available with immigrationByYear, growthCovariates, a fitted hostDepletion or growthNeighbourhood")
     seqData <- list(cells = sort(unique(unlist(toCellsForFit))),
                     climate = lapply(setNames(lays, lays), function(l)
-                      terra::values(climateSuitabilityMaps[[overwinterLayerName(l)]], mat = FALSE)),
+                      ## not used in the growth: the same everywhere, so the cells share growth curves (nbExpectedGrowth())
+                      if (identical(pIdx$booneClimateInput, "none") && identical(params$dataset, "Boone2011fit"))
+                        rep(0, terra::ncell(massAttacksStack)) else
+                          terra::values(climateSuitabilityMaps[[overwinterLayerName(l)]], mat = FALSE)),
                     control = if ("CONTROLLED" %in% names(massAttacksDT))
                       massAttacksDT[, .(shareTreat = sum(CONTROLLED) / sum(ATKTREES),
                                         propTreat = sum((CONTROLLED / ATKTREES)[CONTROLLED > 0]) / max(sum(CONTROLLED > 0), 1)),
@@ -2695,24 +2698,37 @@ growPredict <- function(massAttacksDT, thresholdAttackTreesMinDetectable, colNam
 ## (mean ATKTREES, the given size), E[g(X)] = sum_k P(X = k) g(k), not g(mean): the growth has an Allee effect, so
 ## growing a fraction of a tree loses the beetles a cell with that chance of a few trees would send out. Controlled
 ## trees are the same share of every count. Above kMax trees the growth per tree is taken as at kMax (it levels off).
-## growFun takes a table like dt and returns it with greenTreesYr_t. The cells are done in chunks to bound memory.
+## growFun takes a table like dt and returns it with greenTreesYr_t. The cells are done in chunks to bound memory; those
+## alike in all but where they are and how many attacks they have share one growth curve g(k).
 nbExpectedGrowth <- function(dt, size, growFun, kMax = 100L, chunk = 2e4L) {
   k <- 0:kMax
   nk <- length(k)
   mu <- dt$ATKTREES
   ctlShare <- if ("CONTROLLED" %in% names(dt)) pmin(dt$CONTROLLED / pmax(mu, 1e-300), 1)
   E <- numeric(NROW(dt))
+  alike <- dt[, setdiff(names(dt), c("pixel", "x", "y", "layerNum", "layerName", "ATKTREES", "CONTROLLED", "greenTreesYr_t")),
+              with = FALSE]
+  if (!is.null(ctlShare)) set(alike, NULL, "ctlShare", signif(ctlShare, 12))
+  curve <- if (NCOL(alike)) alike[, id := .GRP, by = names(alike)]$id else rep(1L, NROW(dt))
+  logCoef <- lgamma(k + size) - lgamma(size) - lgamma(k + 1) # the negative binomial's, by k
   for (st in seq(1L, by = chunk, length.out = ceiling(NROW(dt) / chunk))) { # none when no cell has attacks
     i <- st:min(NROW(dt), st + chunk - 1L)
-    long <- dt[rep(i, each = nk)]
-    kk <- rep(k, length(i))
+    one <- i[!duplicated(curve[i])] # a cell of each curve
+    long <- dt[rep(one, each = nk)]
+    kk <- rep(k, length(one))
     set(long, NULL, "ATKTREES", as.numeric(kk))
-    if (!is.null(ctlShare)) set(long, NULL, "CONTROLLED", kk * rep(ctlShare[i], each = nk))
+    if (!is.null(ctlShare)) set(long, NULL, "CONTROLLED", kk * rep(ctlShare[one], each = nk))
     g <- matrix(growFun(long)$greenTreesYr_t, nrow = nk)
     g[is.na(g)] <- 0
-    P <- matrix(dnbinom(kk, mu = rep(mu[i], each = nk), size = size), nrow = nk)
-    tailMean <- pmax(mu[i] - colSums(P * k), 0) # the mean of the count above kMax
-    E[i] <- colSums(P * g) + g[nk, ] / kMax * tailMean
+    ## P(count = k), a column per cell, as dnbinom(). No %*%: it would start threads on every worker
+    m <- pmax(mu[i], 1e-300)
+    P <- exp(outer(k, log(m / (m + size))) + logCoef + rep(size * log(size / (m + size)), each = nk))
+    tailMean <- pmax(m - colSums(P * k), 0) # the mean of the count above kMax
+    ci <- match(curve[i], curve[one])
+    for (j in seq_along(one)) {
+      r <- which(ci == j)
+      E[i[r]] <- colSums(P[, r, drop = FALSE] * g[, j]) + g[nk, j] / kMax * tailMean[r]
+    }
   }
   out <- data.table::copy(dt)
   set(out, NULL, "greenTreesYr_t", E)
