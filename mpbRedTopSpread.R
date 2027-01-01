@@ -3373,7 +3373,8 @@ learnControl <- function(tr) {
 ## 500 m cell (Kevan's grid), the scale the regression was fitted on. With ctlModel$shareTreat, the regression's
 ## intercept is shifted so that this share of all attacks is controlled (at most every cell treated).
 treatLearned <- function(dt, prev, ctlModel, perKevanCell = 1) {
-  if (is.null(ctlModel$glm)) return(set(dt, NULL, "CONTROLLED", 0)[])
+  ## no attacked cell is left (a runaway forecast has killed all the pine): predict() errors on no rows
+  if (is.null(ctlModel$glm) || NROW(dt) == 0) return(set(dt, NULL, "CONTROLLED", numeric(NROW(dt)))[])
   prevInf <- prev$ATKTREES[match(dt$pixel, prev$pixel)]
   prevInf[is.na(prevInf)] <- 0
   pT <- predict(ctlModel$glm, type = "response",

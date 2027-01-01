@@ -52,6 +52,9 @@ test_that("treatLearned treats large, persistent cells most, from the window's o
   all3 <- treatLearned(data.table::copy(dt), dt[0], c(m, shareTreat = 0.95))  # more than every cell treated at 0.8
   expect_equal(all3$CONTROLLED, 0.8 * dt$ATKTREES)
   expect_equal(treatLearned(data.table::copy(dt), dt[0], c(m, shareTreat = 0))$CONTROLLED, c(0, 0, 0))
+  ## no attacked cells left: nothing controlled, no error
+  for (mm in list(m, c(m, shareTreat = 0.5)))
+    expect_identical(treatLearned(data.table::copy(dt)[0], dt, mm)$CONTROLLED, numeric(0))
   none <- learnControl(transform(tr, ctl = 0))
   expect_equal(treatLearned(data.table::copy(dt), dt[0], none)$CONTROLLED, c(0, 0, 0))
 })
