@@ -1234,14 +1234,15 @@ Validate <- function(sim) {
       stop("predictInner failed for ", sum(bad), " of ", length(outs), " forecasts; the first, ",
            names(outs)[which(bad)[1]], ": ", conditionMessage(attr(outs[[which(bad)[1]]], "condition")))
     if (Par$nForecastSims > 0) {
-      sims <- parFun(rownum = seq_len(NROW(veShort)),
+      simRows <- windowsToSimulate(veShort[[sty]], veShort[[ety]], isTRUE(Par$immigrationByYear))
+      sims <- parFun(rownum = simRows,
                      function(rownum) forecastFun(rownum, predictSims, "predictSims", nSims = Par$nForecastSims),
                      SIMPLIFY = FALSE)
       bad <- vapply(sims, inherits, logical(1), "try-error")
       if (any(bad)) stop("predictSims failed for ", sum(bad), " of ", length(sims), " windows; the first: ",
                          conditionMessage(attr(sims[[which(bad)[1]]], "condition")))
       simsAll[[suppression]] <- rbindlist(Map(function(d, i) data.table(veShort[i, c(sty, ety), with = FALSE], d),
-                                              sims, seq_along(sims)))
+                                              sims, simRows))
     }
 
     res <- rbindlist(lapply(outs, rbindlist, idcol = "predictYear"), idcol = "file")
@@ -3266,6 +3267,14 @@ typicalGrowth <- function(years, massAttacksDT, p, pIdx, growDataset, growthData
   message("  observed / predicted total, by year: ", paste(years[-1], signif(ratio, 3), collapse = ", "))
   ratio <- ratio[is.finite(ratio)]
   if (length(ratio)) exp(stats::median(log(ratio))) else 1
+}
+
+## The windows (rows) predictSims() can simulate: with immigration by year, those with 2 or more transitions (one
+## transition has no year-to-year variation to draw from, drawYears()). The others keep their forecasts, without simulations
+windowsToSimulate <- function(start, end, immigrationByYear) {
+  ok <- !immigrationByYear | end - start >= 2
+  if (any(!ok)) message("No simulations for ", sum(!ok), " window(s) with one transition (immigrationByYear)")
+  which(ok)
 }
 
 ## nForecastSims simulations of a window's forecast: the total attacked trees by simulation and forecast year.
