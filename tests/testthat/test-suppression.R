@@ -65,3 +65,19 @@ test_that("controlShares: a window's pooled control effort, or its last year's a
   expect_equal(controlShares(k, 2009, 2011), list(shareTreat = 110 / 300, propTreat = 5.7 / 7)) # 2012 is not used
   expect_equal(controlShares(k, 2011, 2011), list(shareTreat = 0.6, propTreat = 0.9))
 })
+
+test_that("forecastControlShares: last, actual or drawn yearly shares, the draws only from the window's own years", {
+  for (e in parse(modFile, keep.source = FALSE))
+    if (is.call(e) && identical(e[[1]], as.name("<-")) && as.character(e[[2]])[1] %in% c("forecastControlShares", "controlShares"))
+      eval(e, environment())
+  kc <- data.table(year = 2008:2013, treatedCells = 1, sumProp = 1, sumInfestations = 100,
+                   sumControlled = c(90, 10, 20, 60, 70, 80))
+  f <- function(rule, draw = FALSE, years = 2012:2013) forecastControlShares(rule, kc, 2009, 2011, years, draw)
+  expect_equal(f("treatLearnedLastShare"), c(0.6, 0.6))
+  expect_equal(f("treatLearnedActualShare"), c(0.7, 0.8))
+  expect_equal(f("treatLearnedDrawnShare"), c(0.3, 0.3)) # the mean of 0.1, 0.2 and 0.6
+  set.seed(1)
+  d <- f("treatLearnedDrawnShare", draw = TRUE, years = 2012:2311)
+  expect_setequal(d, c(0.1, 0.2, 0.6))                   # never 2008's 0.9, nor a later year's
+  expect_gt(min(table(d)), 60)
+})

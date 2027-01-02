@@ -112,7 +112,11 @@ defineModule(sim, list(
                           "shrinks with the outbreak. Kevan's area keeps its observed control in the forecast start",
                           "year. Not in the default: 'treatLastShare': as treatShare, with the shares of the forecast start",
                           "year only (the control effort stays as it last was); 'treatLearnedLastShare': that same share of all",
-                          "attacks, spread over the cells as 'treatLearned' does, not most-attacked first. Counterfactual: 'noControl': no control at all, the forecast",
+                          "attacks, spread over the cells as 'treatLearned' does, not most-attacked first. 'treatLearnedDrawnShare':",
+                          "the same spread, but each later forecast year's share is drawn from the yearly shares of the window's own",
+                          "years (in the nForecastSims simulations; the forecast itself uses their mean), so the spread of the",
+                          "simulations includes not knowing future control. 'treatLearnedActualShare': the same spread with each",
+                          "forecast year's recorded share, to see what knowing it is worth. Counterfactual: 'noControl': no control at all, the forecast",
                           "start year's observed control removed too; 'actualShare': each forecast year Kevan's own",
                           "share for that year (as treatShare, with that year's controlled share of all attacks and",
                           "of a treated cell). Yearly totals of each scenario go to outbreakSize_<run>.csv.")),
@@ -3056,14 +3060,17 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
       maDT <- treatShare(maDT, shareTreat, propTreat)
   }
   ctlModel <- NULL
-  if (ctlRule %in% c("treatLearned", "treatLearnedLastShare")) {
+  learnedShares <- NULL
+  if (ctlRule %in% c("treatLearned", "treatLearnedLastShare", "treatLearnedDrawnShare", "treatLearnedActualShare")) {
     tr <- kevanCells[year >= StartTrainingYear & year <= EndTrainingYear]
     ctlModel <- learnControl(tr)
     propTreat <- ctlModel$propTreat
-    if (identical(ctlRule, "treatLearnedLastShare")) {
-      ctlModel$shareTreat <- controlShares(kevanControl, EndTrainingYear, EndTrainingYear)$shareTreat
-      message("  scaled so that ", round(ctlModel$shareTreat, 2), " of all attacks are controlled (his share in ",
-              EndTrainingYear, ")")
+    if (!identical(ctlRule, "treatLearned")) {
+      ctlModel$shareTreat <- controlShares(kevanControl, EndTrainingYear, EndTrainingYear)$shareTreat # the start year
+      learnedShares <- forecastControlShares(ctlRule, kevanControl, StartTrainingYear, EndTrainingYear, predictYears,
+                                             draw = !is.null(simSeed))
+      message("  scaled so that these shares of all attacks are controlled (", ctlRule, "): ",
+              paste(predictYears, round(learnedShares, 2), collapse = ", "))
     }
     message("Simulated suppression: P(cell treated) from its attacks and last year's (logit coefs ",
             paste(round(coef(ctlModel$glm), 2), collapse = ", "), "), ", round(propTreat, 2),
@@ -3205,6 +3212,7 @@ predictInner <- function(file, objsToExport, simLs, simEnvir,
       layerName = t1Nam
     )
     if (nTreat > 0) maDTNew <- treatLargest(maDTNew, nTreat, propTreat)
+    if (!is.null(learnedShares)) ctlModel$shareTreat <- learnedShares[py]
     if (!is.null(ctlModel)) maDTNew <- treatLearned(maDTNew, maDT[, .(pixel, ATKTREES)], ctlModel, perKevanCell)
     if (!is.null(shareTreat)) maDTNew <- treatShare(maDTNew, shareTreat, propTreat)
     if (!is.null(shareByYear)) {
@@ -3341,7 +3349,8 @@ spreadControlByYear <- function(massAttacksDT) {
 ## controlOnKevan = "yearShare": the scenario with the same yearly share, but not learned from which cells were treated
 uniformControlRule <- function(suppression) {
   switch(suppression, treatLearned = "treatShare", treatLearnedLastShare = "treatLastShare",
-         treatLargest = stop("suppressionScenarios 'treatLargest' is not available with controlOnKevan = 'yearShare'"),
+         treatLargest = , treatLearnedDrawnShare = , treatLearnedActualShare =
+           stop("suppressionScenarios '", suppression, "' is not available with controlOnKevan = 'yearShare'"),
          suppression)
 }
 
@@ -3351,6 +3360,20 @@ controlShares <- function(kevanControl, from, to) {
   kc <- kevanControl[year >= from & year <= to]
   list(shareTreat = sum(kc$sumControlled) / max(sum(kc$sumInfestations), 1),
        propTreat = sum(kc$sumProp) / max(sum(kc$treatedCells), 1))
+}
+
+## The share of all attacks controlled in each forecast year, for the scenarios that spread it as "treatLearned" does.
+## DrawnShare: each year's from one of the window's own years, at random (draw = TRUE, a simulation), or their mean
+forecastControlShares <- function(ctlRule, kevanControl, start, end, predictYears, draw) {
+  yearShares <- function(years) vapply(years, function(y) controlShares(kevanControl, y, y)$shareTreat, numeric(1))
+  n <- length(predictYears)
+  switch(ctlRule,
+         treatLearnedLastShare = rep(yearShares(end), n),
+         treatLearnedActualShare = yearShares(predictYears),
+         treatLearnedDrawnShare = {
+           own <- yearShares(seq(start, end))
+           if (draw) own[sample.int(length(own), n, replace = TRUE)] else rep(mean(own), n)
+         })
 }
 
 ## Simulated suppression: propTreat of a cell's attacks controlled, most-attacked cells first, until
